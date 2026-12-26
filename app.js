@@ -1,6 +1,7 @@
 
 const STORAGE_KEY = "tribalVoteGame_v1";
-const BUILD_VERSION = "v3.3";
+const BUILD_VERSION = "v5.0";
+const TRIBE_IMBALANCE_LIMIT = 3;
 
 let state = loadState() || {
   version: 1,
@@ -21,7 +22,7 @@ function shuffled(ids){
   }
   return out;
 }
-function saveState(){ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+function saveState(){ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); if(typeof queuePublicUpdate==="function")queuePublicUpdate(); }
 function loadState(){
   try { return JSON.parse(localStorage.getItem(STORAGE_KEY)); }
   catch { return null; }
@@ -31,7 +32,7 @@ function activePlayers(){ return state.game.players.filter(p => p.status === "AC
 function jurors(){ return state.game.players.filter(p => p.status === "ELIMINATED").sort((a,b)=>(a.elimOrder||0)-(b.elimOrder||0)); }
 function finalists(){ return state.game.players.filter(p => p.status === "FINALIST"); }
 function player(id){ return state.game.players.find(p => p.id === id); }
-function tribe(id){ return state.game.tribes.find(t => t.id === id); }
+function tribe(id){ return state.game.tribes.find(t => t.id === id) || (state.game.retiredTribes||[]).find(t=>t.id===id); }
 function byName(a,b){ return a.name.localeCompare(b.name); }
 function currentTargets(){
   if (!state.current) return [];
@@ -95,10 +96,14 @@ function topbar(title){
 }
 function render(){
   if (!state.game) return renderSetup();
+  if (oldGuidedGame()) return renderOldGuidedGame();
+  if (state.screen === "minorityPick") return renderMinorityPick();
   if (state.screen === "dashboard") return renderDashboard();
   if (state.screen === "councilSetup") return renderCouncilSetup();
   if (state.screen === "councilConfirm") return renderCouncilConfirm();
   if (state.screen === "managePlayers") return renderManagePlayers();
+  if (state.screen === "tribalRoundSetup") return renderTribalRoundSetup();
+  if (state.screen === "tribeTransition") return renderTribeTransition();
   if (state.screen === "vote") return renderVote();
   if (state.screen === "hostLock") return renderHostLock();
   if (state.screen === "idolPlay") return renderIdolPlay();
@@ -111,7 +116,7 @@ function render(){
 }
 
 function renderSetup(){
-  const oldCount = Number(document.querySelector("#tribeCount")?.value || 2);
+  const oldCount = Number(document.querySelector("#tribeCount")?.value || 3);
   app.innerHTML = header() + `
     <div class="card">
       <div class="kicker">New Game</div>
@@ -172,10 +177,140 @@ function createGame(){
   }
   if(new Set(names).size !== names.length) return alert("Each player needs a unique name.");
   if(players.length < 4) return alert("Please add at least four players.");
-  state.game = {name,hostPin:pin,phase:"PREMERGE",tribes,players,mergedTribeName:"Merged Tribe",councils:[],flow:{stage:1,puzzlePenaltyTribeIds:[],journeyIdolEarners:[],journey:null,pingPongWinnerId:null,houseCompetitorIds:[]},createdAt:Date.now()};
+  state.game = {name,hostPin:pin,phase:"PREMERGE",tribes,players,mergedTribeName:"Merged Tribe",councils:[],startingPlayerCount:players.length,startingTribeCount:count,tribalRound:null,tribeChanges:[],flow:{stage:1,puzzlePenaltyTribeIds:[],journeyIdolEarners:[],journey:null,pingPongWinnerId:null,houseCompetitorIds:[]},createdAt:Date.now()};
+  if(currentPartyPlan()) state.game.modernFlow=createModernFlow();
   state.current = null;
   state.screen = "dashboard";
   saveState(); render();
+}
+
+// Round-aware tribe balancing for the current party format.
+// Active players are reallocated; player IDs, prior ballots and eliminations never change.
+function currentPartyPlan(g=state.game){
+  if(!g) return null;
+  const start=g.startingPlayerCount ?? g.players.length;
+  const tribesAtStart=g.startingTribeCount ?? (g.tribes.length+(g.retiredTribes||[]).length);
+  if(tribesAtStart!==3 || !Number.isInteger(start) || start<16 || start>23) return null;
+  return {start,consolidateAt:start===23?13:14,mergeAt:11};
+}
+function activeTribeSizes(g=state.game){
+  return g.tribes.map(t=>({id:t.id,name:t.name,count:g.players.filter(p=>p.status==="ACTIVE" && p.tribeId===t.id).length}));
+}
+function tribeTransitionStatus(g=state.game){
+  if(!g || g.phase!=="PREMERGE" || state.current || g.tribalRound || g.tribes.length<2) return null;
+  const sizes=activeTribeSizes(g), active=sizes.reduce((sum,t)=>sum+t.count,0);
+  const plan=currentPartyPlan(g);
+  if(plan && active<=plan.mergeAt) return "merge";
+  if(plan && g.tribes.length>2 && active<=plan.consolidateAt) return "consolidate";
+  const gap=Math.max(...sizes.map(t=>t.count))-Math.min(...sizes.map(t=>t.count));
+  if(plan && g.modernFlow && g.modernFlow.stage===7 && active===12 && sizes.length===2 && gap>0)return "reshuffle";
+  return gap>=TRIBE_IMBALANCE_LIMIT && active>=g.tribes.length ? "reshuffle" : null;
+}
+function renderTribalRoundStatus(round,transition){
+  const g=state.game;
+  if(g.phase!=="PREMERGE" || g.tribes.length<2) return "";
+  const sizes=activeTribeSizes(g);
+  const summary=sizes.map(t=>esc(t.name)+": "+t.count).join(" • ");
+  if(round){
+    const n=round.completedTribeIds.length;
+    return `<div class="notice"><strong>Tribal round in progress</strong><br>${n} of ${round.expectedCouncils} separate Tribal Councils completed.
+      <div class="small">The imbalance check runs only after the final council. ${summary}</div>
+      ${!state.current&&!g.modernFlow?`<button class="btn ghost" style="margin-top:10px" onclick="endTrackedRound()">${n?"End round early (host recovery)":"Cancel round setup"}</button>`:""}</div>`;
+  }
+  if(transition==="merge"){
+    return `<div class="notice"><strong>It's time to merge!</strong><br>${summary}<br><button class="btn primary" style="margin-top:10px" onclick="mergeTribes()">Merge Tribes</button></div>`;
+  }
+  if(transition==="consolidate"){
+    return `<div class="notice warning"><strong>Scheduled tribe swap</strong><br>${summary}<br>Consolidate into two new tribes before the next challenge. This takes precedence over reshuffling.
+      <br><button class="btn primary" style="margin-top:10px" onclick="openTribeTransition('consolidate')">Consolidate to Two Tribes</button></div>`;
+  }
+  if(transition==="reshuffle"){
+    return `<div class="notice warning"><strong>Tribe reshuffle required</strong><br>${summary}<br>${g.modernFlow?.stage===7?"Tribal Shuffle needs exactly six players per tribe.":"The largest tribe has at least three more active players than the smallest."}
+      <br><button class="btn primary" style="margin-top:10px" onclick="openTribeTransition('reshuffle')">Reshuffle Tribes</button></div>`;
+  }
+  return `<div class="small" style="margin-top:12px">Tribes: ${summary}. A difference of three or more triggers a reshuffle after all councils in a challenge round.</div>`;
+}
+function renderTribalRoundSetup(){
+  const g=state.game;
+  if(g.phase!=="PREMERGE" || state.current || tribeTransitionStatus()){state.screen="dashboard";saveState();return render();}
+  const max=Math.max(1,g.tribes.length-1);
+  app.innerHTML=header(g.name)+topbar("Tribal Challenge Round")+`<div class="card">
+    <h2>How many losing tribes attend Tribal Council?</h2>
+    <p class="small">Each losing tribe holds its own council. Choose the number of councils before the first vote so tribes cannot be reshuffled midway through the round.</p>
+    <div class="actions">${Array.from({length:max},(_,i)=>i+1).map(n=>`<button class="btn primary large" onclick="beginTrackedRound(${n})">${n} losing tribe${n===1?"":"s"} — ${n} separate council${n===1?"":"s"}</button>`).join("")}</div>
+    <div class="actions"><button class="btn ghost" onclick="requestMainScreen()">Cancel</button></div>
+  </div>`;
+}
+function beginTrackedRound(n){
+  const g=state.game;
+  if(g.phase!=="PREMERGE" || state.current || g.tribalRound || tribeTransitionStatus() || !Number.isInteger(n) || n<1 || n>=g.tribes.length) return;
+  g.tribalRound={expectedCouncils:n,completedTribeIds:[],startedAt:Date.now()};
+  createCouncilSetup();
+}
+function endTrackedRound(){
+  const g=state.game, round=g.tribalRound;
+  if(state.current || !round || g.modernFlow) return;
+  if(round.completedTribeIds.length){
+    if(prompt("Enter the host PIN to finish this round early:")!==g.hostPin) return;
+    if(!confirm("End this round without completing the remaining council(s)? This is for host recovery only.")) return;
+  }
+  g.tribalRound=null; saveState();render();
+}
+function openTribeTransition(kind){
+  const g=state.game, required=tribeTransitionStatus();
+  if(!g || g.phase!=="PREMERGE" || g.tribalRound || state.current) return;
+  if(kind==="reshuffle" && required!=="reshuffle")return;
+  if(kind==="consolidate" && (g.tribes.length<=2 || (required && required!=="consolidate") || (g.modernFlow&&required!=="consolidate")))return;
+  if(!["reshuffle","consolidate"].includes(kind))return;
+  const pin=prompt("Enter the host PIN to change tribes:");
+  if(pin===null) return;
+  if(pin!==g.hostPin) return alert("Incorrect host PIN.");
+  state.transitionKind=kind;
+  state.screen="tribeTransition";saveState();render();
+}
+function renderTribeTransition(){
+  const g=state.game, kind=state.transitionKind;
+  if(!g || g.phase!=="PREMERGE" || g.tribalRound || state.current || !["reshuffle","consolidate"].includes(kind)){
+    state.screen="dashboard";delete state.transitionKind;saveState();return render();
+  }
+  const sizes=activeTribeSizes(g), active=sizes.reduce((sum,t)=>sum+t.count,0);
+  const count=kind==="consolidate"?2:g.tribes.length;
+  const balanced=Array.from({length:count},(_,i)=>Math.floor(active/count)+(i<active%count?1:0));
+  app.innerHTML=header(g.name)+topbar(kind==="consolidate"?"Tribe Swap":"Tribe Reshuffle")+`<div class="card">
+    <h2>${kind==="consolidate"?"Two new tribes":"Redistribute the tribes"}</h2>
+    <div class="statgrid"><div class="stat"><span class="small">Current tribe sizes</span><strong>${sizes.map(t=>t.count).join(" / ")}</strong></div>
+    <div class="stat"><span class="small">New tribe sizes</span><strong>${balanced.join(" / ")}</strong></div></div>
+    <p>All ${active} active players will be randomly reassigned. New tribes differ in size by at most one. Eliminated players and completed voting history are unchanged.</p>
+    ${kind==="consolidate"?`<p class="small">The two continuing tribe names are ${esc(g.tribes[0].name)} and ${esc(g.tribes[1].name)}. Every active player is included in the random draw.</p>`:""}
+    <button class="btn primary large" onclick="applyTribeTransition()">Confirm &amp; Randomly Assign Tribes</button>
+    <button class="btn ghost" onclick="requestMainScreen()">Back</button>
+  </div>`;
+}
+function snapshotTribes(g){
+  return g.tribes.map(t=>({id:t.id,name:t.name,playerIds:g.players.filter(p=>p.status==="ACTIVE"&&p.tribeId===t.id).map(p=>p.id)}));
+}
+function applyTribeTransition(){
+  const g=state.game, kind=state.transitionKind, required=tribeTransitionStatus();
+  if(!g || g.phase!=="PREMERGE" || state.current || g.tribalRound || state.screen!=="tribeTransition") return;
+  if(kind==="reshuffle" && required!=="reshuffle")return;
+  if(kind==="consolidate" && (g.tribes.length<=2 || (required && required!=="consolidate") || (g.modernFlow&&required!=="consolidate")))return;
+  if(!["reshuffle","consolidate"].includes(kind))return;
+  const active=g.players.filter(p=>p.status==="ACTIVE");
+  const count=kind==="consolidate"?2:g.tribes.length;
+  if(active.length<count) return alert("Not enough active players to form these tribes.");
+  g.startingPlayerCount ??= g.players.length;
+  g.startingTribeCount ??= g.tribes.length+(g.retiredTribes||[]).length;
+  const before=snapshotTribes(g);
+  if(kind==="consolidate"){
+    g.retiredTribes=[...(g.retiredTribes||[]),...g.tribes.slice(2)];
+    g.tribes=g.tribes.slice(0,2);
+  }
+  const draw=shuffled(active);
+  draw.forEach((p,i)=>p.tribeId=g.tribes[i%count].id);
+  const after=snapshotTribes(g);
+  (g.tribeChanges||=[]).push({kind,before,after,at:Date.now()});
+  delete state.transitionKind;
+  state.screen=g.modernFlow?"flow":"dashboard";saveState();render();
 }
 
 function renderDashboard(){
@@ -185,11 +320,13 @@ function renderDashboard(){
   const totalPlayers = g.players.length;
   const phaseLabel = g.phase === "PREMERGE" ? "Pre-Merge" : g.phase === "MERGED" ? "Merged" : "Final Three";
   const flow=ensureFlow(), flowMeta=flowInfo();
+  const tribalRound=g.tribalRound;
+  const transition=tribeTransitionStatus();
   let roster = "";
   if(g.phase === "PREMERGE"){
     roster = `<div class="tribes">${g.tribes.map(t=>{
       const ps = active.filter(p=>p.status==="ACTIVE" && p.tribeId===t.id).sort(byName);
-      return `<div class="card"><div class="kicker">Tribe</div><h3>${esc(t.name)}</h3>${ps.length?ps.map(p=>`<div class="player"><span>${esc(p.name)}</span><span class="badge">ACTIVE</span></div>`).join(""):`<div class="small">No active players.</div>`}</div>`;
+      return `<div class="card"><div class="kicker">Tribe</div><h3>${esc(t.name)} <span class="badge">${ps.length}</span></h3>${ps.length?ps.map(p=>`<div class="player"><span>${esc(p.name)}</span><span class="badge">ACTIVE</span></div>`).join(""):`<div class="small">No active players.</div>`}</div>`;
     }).join("")}</div>`;
   } else {
     roster = `<div class="card"><div class="kicker">${g.phase==="FINAL"?"Finalists":"Merged Tribe"}</div><h3>${esc(g.phase==="FINAL"?"Final Three":g.mergedTribeName)}</h3>
@@ -203,19 +340,25 @@ function renderDashboard(){
         <div class="stat"><span class="small">Jury / eliminated</span><strong>${out.length}</strong></div>
         <div class="stat"><span class="small">Tribal Councils</span><strong>${g.councils.filter(c=>c.mode==="elimination").length}</strong></div>
       </div>
-      <div class="notice"><strong>Current game stage:</strong> ${flowStage()}. ${esc(flowMeta.name)} <span class="small">(${esc(flowMeta.type)})</span><br><button class="btn primary" style="margin-top:10px" onclick="openGameFlow()">Open Game Flow</button></div>
+      ${renderTribalRoundStatus(tribalRound,transition)}
+      ${g.modernFlow? `<div class="notice"><strong>Current challenge:</strong> ${esc(modernGame().name)}<br><span class="small">Guided 16–23 player show run</span></div>` : currentPartyPlan(g) ? (canEnableModern(g)?`<div class="notice"><strong>Your new 12-challenge show run is ready.</strong><br><button class="btn primary" onclick="enableModernFlow()">Enable Guided Show Run</button></div>`:`<div class="small">This existing game has manual results already. The manual council controls remain available; the guided show run can be enabled on a fresh game.</div>`) :
+      `<div class="notice"><strong>Legacy guided stage:</strong> ${flowStage()}. ${esc(flowMeta.name)} <span class="small">(${esc(flowMeta.type)})</span><br><button class="btn secondary" style="margin-top:10px" ${tribalRound||transition?"disabled":""} onclick="openGameFlow()">Open Legacy Game Flow</button></div>` }
       <div class="actions">
         ${state.current
           ? `<button class="btn primary" onclick="resumeCurrentCouncil()">↩ Resume Current Council</button>
              <button class="btn danger" onclick="emergencyClearCurrentCouncil()">Emergency Clear Current Council</button>`
           : g.winnerId
             ? `<button class="btn primary" onclick="showHistory()">🏆 View Winner & Final Results</button>`
+            : g.modernFlow
+              ? `<button class="btn primary" onclick="openModernFlow()">${g.modernFlow.stage===0?"Start Guided Show Run":"Continue Guided Show Run"}</button>`
             : g.phase==="FINAL"
               ? `<button class="btn primary" onclick="beginFinalCouncil()">🏆 Begin Final Tribal Council</button>`
-              : `<button class="btn primary" onclick="startCouncilSetup()">🔥 Start Tribal Council</button>`}
-        ${g.phase==="PREMERGE" && !state.current ? `<button class="btn secondary" onclick="mergeTribes()">Merge Tribes</button>` : ""}
-        ${!state.current && !g.winnerId ? `<button class="btn secondary" onclick="openManagePlayers()">Manage Players</button>` : ""}
-        ${!state.current && !g.winnerId && g.phase!=="FINAL" ? `<button class="btn secondary" onclick="beginManualElimination()">Manually Eliminate Player</button>` : ""}
+              : `<button class="btn primary" ${transition?"disabled":""} onclick="startCouncilSetup()">🔥 ${tribalRound?"Next Tribal Council":"Start Tribal Council"}</button>`}
+        ${g.phase==="PREMERGE" && !state.current && !tribalRound && !transition && !g.modernFlow ? `
+          ${g.tribes.length>2?`<button class="btn secondary" onclick="openTribeTransition('consolidate')">Consolidate to Two Tribes</button>`:""}
+          <button class="btn secondary" onclick="mergeTribes()">Merge Tribes</button>` : ""}
+        ${!state.current && !g.winnerId && !tribalRound && (!g.modernFlow || g.modernFlow.stage===0) ? `<button class="btn secondary" onclick="openManagePlayers()">Manage Players</button>` : ""}
+        ${!state.current && !g.winnerId && !tribalRound && !transition && g.phase!=="FINAL" && !g.modernFlow ? `<button class="btn secondary" onclick="beginManualElimination()">Manually Eliminate Player</button>` : ""}
         <button class="btn ghost" onclick="showHistory()">Game History</button>
         <button class="btn ghost" onclick="backupGame()">Backup Game</button>
         <label class="btn ghost" style="display:inline-flex;align-items:center;justify-content:center">Restore Game<input id="restoreFile" type="file" accept=".json,application/json" onchange="restoreGame(event)" style="display:none"></label>
@@ -236,17 +379,26 @@ function renderDashboard(){
 }
 
 function startCouncilSetup(){
-  if(state.game.phase==="FINAL") return;
+  if(state.game.phase==="FINAL" || state.current) return;
+  if(modernFlow()) return openModernFlow();
+  if(tribeTransitionStatus()) return alert("Complete the required tribe transition first.");
+  if(state.game.phase==="PREMERGE" && state.game.tribes.length>1 && !state.game.tribalRound){
+    state.screen="tribalRoundSetup"; saveState(); render(); return;
+  }
+  createCouncilSetup();
+}
+function createCouncilSetup(){
   state.current = {mode:"elimination", eliminationCount:1, tribeId:null, tribeName:null, voterIds:[], targetIds:[], immunityIds:[], idolImmunityIds:[], votes:{}, voterIndex:0, justRecorded:false, stage:"setup", revealOrder:[], revealIndex:0, revealCounts:{}, announced:false, startedAt:Date.now()};
   state.screen = "councilSetup";
   saveState(); render();
 }
 function renderCouncilSetup(){
   const g=state.game, c=state.current;
+  const guided=Number.isInteger(c.modernStage);
   let tribeSelect="";
   if(g.phase==="PREMERGE"){
-    const opts=g.tribes.map(t=>`<option value="${t.id}" ${c.tribeId===t.id?"selected":""}>${esc(t.name)}</option>`).join("");
-    tribeSelect=`<label>Which tribe is going to Tribal Council?</label>
+    const opts=g.tribes.filter(t=>!g.tribalRound?.completedTribeIds.includes(t.id)).map(t=>`<option value="${t.id}" ${c.tribeId===t.id?"selected":""}>${esc(t.name)}</option>`).join("");
+    tribeSelect=guided?`<div class="notice"><strong>Attending tribe:</strong> ${esc(c.tribeName)} (locked from challenge results)</div>`:`<label>Which tribe is going to Tribal Council?</label>
       <select id="councilTribe" onchange="setCouncilTribe(this.value)"><option value="">Choose tribe...</option>${opts}</select>`;
   } else {
     if(!c.tribeId){
@@ -256,12 +408,14 @@ function renderCouncilSetup(){
     }
   }
   const attendees=c.targetIds.map(player).filter(Boolean);
-  const immunities=attendees.length?`<div class="checklist">${attendees.map(p=>`<label class="check"><input type="checkbox" value="${p.id}" ${c.immunityIds.includes(p.id)?"checked":""} onchange="toggleImmunity('${p.id}',this.checked)"> <span>${esc(p.name)}</span></label>`).join("")}</div>`:`<div class="small">Choose a tribe first.</div>`;
+  const immunities=attendees.length?`<div class="checklist">${attendees.map(p=>`<label class="check"><input type="checkbox" value="${p.id}" ${c.immunityIds.includes(p.id)?"checked":""} ${guided?"disabled":""} onchange="toggleImmunity('${p.id}',this.checked)"> <span>${esc(p.name)}</span></label>`).join("")}</div>`:`<div class="small">Choose a tribe first.</div>`;
   const totalActive=state.game.players.filter(p=>p.status==="ACTIVE").length;
-  const canDouble=attendees.length>=3 && totalActive>=5;
-  const canTriple=attendees.length>=4 && totalActive>=6;
+  const separateTribalCouncils=(g.tribalRound?.expectedCouncils||0)>1 || !!(g.tribalRound && currentPartyPlan(g));
+  const canDouble=!guided&&!separateTribalCouncils && attendees.length>=3 && totalActive>=5;
+  const canTriple=!guided&&!separateTribalCouncils && attendees.length>=4 && totalActive>=6;
   app.innerHTML = header(g.name)+topbar("Tribal Council Setup")+`
     <div class="card">
+      ${g.tribalRound?`<div class="notice">Council ${g.tribalRound.completedTribeIds.length+1} of ${g.tribalRound.expectedCouncils} this round. ${separateTribalCouncils?"Each losing tribe votes out one player.":""}</div>`:""}
       ${tribeSelect}
       <label>How many people are being voted out?</label>
       <select id="elimCount" onchange="setEliminationCount(Number(this.value))">
@@ -271,7 +425,7 @@ function renderCouncilSetup(){
       </select>
       <div class="small" style="margin-top:6px">In a multi-elimination Tribal Council, every voter selects that many different names. Any elimination spot already settled is locked in; only unresolved spot(s) go to a revote. If the revote is still tied, all players still eligible for elimination draw physical rocks and the host records the result.</div>
       <label>Does anyone have immunity?</label>
-      <div class="small" style="margin-bottom:8px">Leave everyone unchecked for no immunity. Immune players still appear on ballots, but votes against them will not count.</div>
+      <div class="small" style="margin-bottom:8px">${guided?"Individual immunity is locked from the challenge result.":"Leave everyone unchecked for no immunity."} Immune players still appear on ballots, but votes against them will not count.</div>
       ${immunities}
       <div class="sep"></div>
       <div class="kicker">Automatic voter order</div>
@@ -286,11 +440,12 @@ function cancelCouncilSetup(){
   const c=state.current;
   if(!c || c.stage!=="setup") return requestMainScreen();
   state.current=null;
-  state.screen="dashboard";
+  state.screen=c.modernStage!==undefined?"flow":"dashboard";
   saveState(); render();
 }
 function setCouncilTribe(id){
-  const t=tribe(id); if(!t) return;
+  if(Number.isInteger(state.current?.modernStage))return;
+  const t=state.game.tribes.find(t=>t.id===id); if(!t || state.game.tribalRound?.completedTribeIds.includes(id)) return;
   const ps=state.game.players.filter(p=>p.status==="ACTIVE" && p.tribeId===id);
   state.current.tribeId=id; state.current.tribeName=t.name;
   state.current.voterIds=ps.map(p=>p.id);
@@ -299,19 +454,26 @@ function setCouncilTribe(id){
   saveState(); render();
 }
 function toggleImmunity(id, checked){
+  if(Number.isInteger(state.current?.modernStage))return;
   const arr=state.current.immunityIds;
   if(checked && !arr.includes(id)) arr.push(id);
   if(!checked) state.current.immunityIds=arr.filter(x=>x!==id);
   saveState();
 }
 function setEliminationCount(n){
-  state.current.eliminationCount = [1,2,3].includes(n) ? n : 1;
+  state.current.eliminationCount = (Number.isInteger(state.current?.modernStage) || (state.game.tribalRound?.expectedCouncils||0)>1 || (state.game.tribalRound && currentPartyPlan())) ? 1 : ([1,2,3].includes(n) ? n : 1);
   saveState(); render();
 }
 function validateCouncilForVoting(){
   const c=state.current;
   if(!c || c.voterIds.length<2) return "At least two voters are required.";
   const eliminationCount=c.eliminationCount||1;
+  if(Number.isInteger(c.modernStage)){
+    const f=modernFlow(),p=f?.pending,expected=p?.immuneId?[p.immuneId]:[];
+    if(!p||f.stage!==c.modernStage||p.tribeIds[p.completed.length]!==c.tribeId||eliminationCount!==1||JSON.stringify(c.immunityIds)!==JSON.stringify(expected))return "Guided council does not match the locked challenge result.";
+  }
+  if(state.game.tribalRound?.completedTribeIds.includes(c.tribeId)) return "That tribe has already attended its Tribal Council this round.";
+  if(((state.game.tribalRound?.expectedCouncils||0)>1 || (state.game.tribalRound && currentPartyPlan())) && eliminationCount!==1) return "Each losing tribe eliminates one player in a multi-council round.";
   const eligibleCount=c.targetIds.length-c.immunityIds.length;
   if(c.mode==="elimination" && eligibleCount<=eliminationCount){
     return `There must be at least ${eliminationCount+1} non-immune players for this Tribal Council.`;
@@ -849,6 +1011,10 @@ function escAttr(s=""){ return String(s).replace(/'/g,"&#39;").replace(/"/g,"&qu
 
 function finalizeEliminations(loserIds, resolution="Vote"){
   const c=state.current, g=state.game;
+  if(Number.isInteger(c?.modernStage)){
+    const f=modernFlow(),p=f?.pending;
+    if(!p||p.tribeIds[p.completed.length]!==c.tribeId||f.stage!==c.modernStage||loserIds.length!==1||!c.targetIds.includes(loserIds[0])||player(loserIds[0])?.status!=="ACTIVE"||c.immunityIds.includes(loserIds[0]))return alert("The elimination does not match this guided Tribal Council.");
+  }
   const raw={...c.votes}, effective=effectiveVoteCounts(c);
   const ordered=[...loserIds];
   let elimNo=jurors().length+1;
@@ -872,6 +1038,11 @@ function finalizeEliminations(loserIds, resolution="Vote"){
     remaining.forEach(p=>p.status="FINALIST");
     g.phase="FINAL";
   }
+  if(g.tribalRound && g.phase==="PREMERGE"){
+    if(!g.tribalRound.completedTribeIds.includes(c.tribeId)) g.tribalRound.completedTribeIds.push(c.tribeId);
+    if(g.tribalRound.completedTribeIds.length>=g.tribalRound.expectedCouncils) g.tribalRound=null;
+  } else if(g.phase!=="PREMERGE") g.tribalRound=null;
+  if(Number.isInteger(c.modernStage)) {finishModernCouncil(c,ordered);return;}
   if(c.flowAdvanceStage){
     ensureFlow().stage=c.flowAdvanceStage;
     state.current=null; state.screen="flow"; saveState(); render();
@@ -888,7 +1059,7 @@ function playerHasCompletedCouncilHistory(id){
   );
 }
 function openManagePlayers(){
-  if(state.current || state.game.winnerId) return;
+  if(state.current || state.game.winnerId || state.game.tribalRound || (modernFlow() && modernFlow().stage>0)) return;
   const pin=prompt("Enter the host PIN to manage players:");
   if(pin===null) return;
   if(pin!==state.game.hostPin) return alert("Incorrect host PIN.");
@@ -960,15 +1131,18 @@ function savePlayerEdits(id){
   saveState(); render();
 }
 function removeUnplayedPlayer(id){
+  if(modernFlow() && state.game.players.length<=16) return alert("The guided show run requires at least 16 players. Start a new manual game for a smaller group.");
   const p=player(id);
   if(!p || p.status!=="ACTIVE") return;
   if(playerHasCompletedCouncilHistory(id)) return alert("This player has completed Tribal Council history and cannot be removed. Use a normal or manual elimination instead.");
   if(!confirm(`Remove ${p.name} from the game entirely? This is intended only for roster corrections.`)) return;
   state.game.players=state.game.players.filter(x=>x.id!==id);
+  if(modernFlow()){state.game.startingPlayerCount=state.game.players.length;modernFlow().draft={};}
   saveState(); render();
 }
 function addManagedPlayer(){
   const g=state.game;
+  if(modernFlow() && g.players.length>=23) return alert("The guided show run supports a maximum of 23 players.");
   if(g.phase==="FINAL") return alert("Players cannot be added after the Final Three has been reached.");
   const name=(document.getElementById("newPlayerName")?.value||"").trim();
   if(!name) return alert("Enter a player name.");
@@ -978,11 +1152,15 @@ function addManagedPlayer(){
     tribeId=document.getElementById("newPlayerTribe")?.value||g.tribes[0]?.id||null;
   }
   g.players.push({id:uid("p"),name,tribeId,status:"ACTIVE",elimOrder:null});
+  if(modernFlow()){g.startingPlayerCount=g.players.length;modernFlow().draft={};}
   saveState(); render();
 }
 
 
 function openGameFlow(){
+  if(modernFlow())return openModernFlow();
+  if(currentPartyPlan()) return alert("Use the Tribal Council controls for the current 16–23 player show run.");
+  if(state.game.tribalRound || tribeTransitionStatus()) return alert("Finish the tribal round or tribe transition first.");
   if(state.current){
     return alert("Finish or return from the current Tribal Council before changing the game-flow stage.");
   }
@@ -999,6 +1177,8 @@ function flowIntro(title, text, rules=""){
   </div>`;
 }
 function renderGameFlow(){
+  if(modernFlow())return renderModernFlow();
+  if(currentPartyPlan()){state.screen="dashboard";saveState();return render();}
   const g=state.game, f=ensureFlow(), stage=flowStage(), info=flowInfo();
   let body="";
   if(stage===1) body=renderFlowChosen();
@@ -1303,7 +1483,7 @@ function renderFlowJury(){
 }
 
 function beginManualElimination(){
-  if(state.current || state.game.phase==="FINAL" || state.game.winnerId) return;
+  if(state.current || state.game.phase==="FINAL" || state.game.winnerId || state.game.tribalRound || tribeTransitionStatus() || modernFlow()) return;
   const pin=prompt("Enter the host PIN:");
   if(pin===null) return;
   if(pin!==state.game.hostPin) return alert("Incorrect host PIN.");
@@ -1353,15 +1533,16 @@ function manualEliminate(id){
 }
 
 function mergeTribes(){
-  if(state.game.phase!=="PREMERGE") return;
+  if(state.game.phase!=="PREMERGE" || state.current || state.game.tribalRound || (modernFlow()&&tribeTransitionStatus()!=="merge")) return;
   const name=prompt("Name of the merged tribe:", state.game.mergedTribeName || "Merged Tribe");
   if(name===null) return;
   if(!confirm(`Merge all remaining players into "${name.trim()||"Merged Tribe"}"?`)) return;
   state.game.mergedTribeName=name.trim()||"Merged Tribe";
-  state.game.phase="MERGED"; saveState(); render();
+  state.game.phase="MERGED"; state.game.tribalRound=null; state.screen=modernFlow()?"flow":"dashboard"; saveState(); render();
 }
 
 function beginFinalCouncil(){
+  if(modernFlow()?.schema===5&&modernFlow().stage!==12)return;
   const fs=finalists(), js=jurors();
   if(fs.length!==3) return alert("Final Tribal Council requires exactly three finalists.");
   if(js.length<1) return alert("There are no jurors.");
@@ -1457,11 +1638,28 @@ function renderHistory(){
       </div>`;
     }
   }).join("");
+  const challengeResults=(g.modernFlow?.records||[]).map(r=>`<div class="history-item"><h3>${esc(r.name)}</h3>
+  ${r.scores?`<div class="small">${r.scores.map(x=>esc(x.name)+": "+x.total).join(" • ")}</div>`:""}
+  ${r.winnerId?`<div>Winner: ${esc((r.stage<=7?tribe(r.winnerId):player(r.winnerId))?.name||"?")}</div>`:""}
+  ${r.advantage?`<div class="small">Awarded: ${esc(r.advantage)}</div>`:""}
+  ${r.pairs?`<div class="small">${r.pairs.map(p=>p.ids.map((id,i)=>esc(player(id)?.name||"?")+" "+esc(p.times[i])+" s").join(" vs. ")).join("<br>")}</div>`:""}
+  ${r.eliminatedIds?.length?`<div>Eliminated: ${humanList(r.eliminatedIds.map(id=>esc(player(id)?.name||"?")))}</div>`:""}</div>`).join("");
+  const changes=(g.tribeChanges||[]).map(c=>`<div class="history-item"><div class="kicker">${c.kind==="consolidate"?"Tribe consolidation":"Tribe reshuffle"}</div>
+    <h3>${c.before.map(t=>t.playerIds.length).join(" / ")} → ${c.after.map(t=>t.playerIds.length).join(" / ")}</h3>
+    <div class="small">${c.after.map(t=>`${esc(t.name)}: ${t.playerIds.map(id=>esc(player(id)?.name||"?")).join(", ")}`).join("<br>")}</div></div>`).join("");
   const overall=g.players.map(p=>({p,s:historicalStats(p.id)})).sort((a,b)=>a.p.name.localeCompare(b.p.name));
   app.innerHTML=header(g.name)+topbar("Game History")+`
     <div class="card">
       <h2>${g.winnerId?`🏆 Winner: ${esc(player(g.winnerId)?.name||"")}`:"Tribal Council History"}</h2>
       ${items||`<div class="small">No completed Tribal Councils yet.</div>`}
+    </div>
+    <div class="card">
+      <div class="kicker">Guided challenge results</div>
+      ${challengeResults||'<div class="small">No guided results yet.</div>'}
+    </div>
+    <div class="card">
+      <div class="kicker">Tribe changes</div>
+      ${changes||'<div class="small">No tribe changes yet.</div>'}
     </div>
     <div class="card">
       <div class="kicker">Historical Tiebreak Stats</div>
@@ -1531,4 +1729,633 @@ function resetGame(){
 if("serviceWorker" in navigator){
   window.addEventListener("load",()=>navigator.serviceWorker.register("./service-worker.js").catch(()=>{}));
 }
+// Guided show run for the approved 16–23-player, three-tribe party.
+const MODERN_GAMES = [
+ {name:"Battlefront",seconds:180,type:"Advantage only",rules:"Each tribe privately allocates 30 chips across seven equal territories in three minutes. Write and lock all allocations, then place chips under the cups one tribe at a time without revealing others. Unique highest allocation wins a territory; tied highest is neutral. The most territories wins the Memory Advantage. No elimination."},
+ {name:"Tribal Recall",seconds:10,type:"Tribal immunity",rules:"Three different face-down Ace–9 layouts. One active player per tribe at a time; reveal in ascending order until a mistake or completion. Reset all cards after a mistake. Inactive teammates cannot watch. When everyone finishes their attempt, allow ten seconds of verbal debrief, then rotate. Rank by completion."},
+ {name:"Tower of Power",seconds:300,type:"Tribal immunity",rules:"Two equal wooden tower sets per tribe. Line up in fixed order. One block per person per turn; release it, then move to the back. Only the active builder touches blocks; everyone may talk. Once a block goes above table level, no new block may touch the table. New blocks may reinforce any level above the base. Restart or rebuild a collapse without stopping timer or rotation. Hands off at the buzzer; tallest freestanding tower wins."},
+ {name:"Hidden Match",type:"Tribal immunity",rules:"One shared 4×4 layout of face-down cards; matching cards go directly on top. Everyone watches and hears feedback. Active tribe places two cards in 20 seconds. Both right: two points, continue. Neither right: return both, pass. One right: identify it; correct earns one point and continue, wrong returns both and passes. Matched cards stay. Final single card goes to the preceding match's tribe."},
+ {name:"Think Different",seconds:45,type:"Tribal immunity",rules:"Five categories, up to five distinct answers per tribe in 45 seconds. Lock all lists privately before reading aloud. Answers shared by multiple tribes are cancelled; every remaining valid answer earns one point. Fewer than five answers is fine."},
+ {name:"Mind Meld",type:"Tribal immunity",rules:"One shared word chain. Host supplies two unrelated words. Each tribe sends a rotating pair; think for five seconds then simultaneously say a connecting word, without discussion or signalling. Next tribe riffs on the preceding pair of words; do not repeat either. Exact match wins a point. Up to three rounds, two minutes each, rotate starting tribe. First to two wins; tied leaders play sudden death."},
+ {name:"Eagle Eye",seconds:90,type:"Tribal immunity",rules:"Give each tribe the same two legal-size pictures, with ten differences. Work together; one marker circles differences on the modified image. 90 seconds; +1 correct, −1 incorrect. Highest score wins; if both find all ten with no errors, fastest submission wins."},
+ {name:"Tribal Shuffle",type:"Tribal immunity",rules:"Two tribes of six. One poker chip per player per round, alternating tribes. Slide from the shooting line toward scoring zones 1–5; knock other chips freely. Off-table = 0; straddling a line = lower value. Score final positions only. Two rounds, reverse starting tribe, sum scores."},
+ {name:"Minority Rules",type:"Individual immunity",rules:"Five rounds: privately select A, B or C at the tablet. Once everyone locks in, reveal together. The unique smallest non-empty group earns one point per player; tied smallest groups score zero. Twenty seconds of negotiation between rounds, no discussion during selections. Highest total wins immunity."},
+ {name:"Against the Clock",type:"Private results",rules:"Choose a partner in 30 seconds. Each player independently starts and stops a concealed stopwatch, trying to record exactly 10.00 seconds. Silent counting only; no watching the display or partner. All readings stay private until the host reveals the results."},
+ {name:"Ping Pong Pedestal",type:"Individual immunity",rules:"Five players balance a ping-pong ball on an extended paddle. One hand, no supporting arm, touching or bouncing the ball. Dropping it or lowering the arm eliminates you from the challenge only. Last remaining wins immunity; all five vote."},
+ {name:"Final Stand",type:"Final-four elimination",rules:"Ping Pong winner selects two of the other three for a shared wooden tower duel. The winner and unselected player are safe. Alternate turns, one hand, remove one eligible block and place on top. Whoever causes collapse is eliminated."},
+ {name:"Final Tribal Council",type:"Jury vote",rules:"Three finalists give 60-second pitches in randomized order; no interruptions. Every eliminated player privately votes for a winner. Existing historical jury tiebreak rules apply."}
+];
+const MODERN_COUNCILS = {
+ 16:[0,0,0,1,1,1,1,1],17:[0,0,1,1,1,1,1,1],18:[0,1,1,1,1,1,1,1],19:[0,1,1,2,1,1,1,1],
+ 20:[0,1,1,2,2,1,1,1],21:[0,1,2,2,2,1,1,1],22:[0,2,2,2,2,1,1,1],23:[0,2,2,2,2,2,1,1]
+};
+const THINK_CATEGORIES=["European countries","Household appliances","Months of the year","Car brands","Canadian provinces and territories"];
+function modernFlow(){return state.game?.modernFlow||null;}
+function createModernFlow(){return {schema:5,stage:0,records:[],draft:{},pending:null,advantageTribeId:null,pingWinnerId:null};}
+function canEnableModern(g=state.game){return !!currentPartyPlan(g)&&!g.modernFlow&&g.phase==="PREMERGE"&&!g.councils.length&&!g.tribalRound&&!state.current&&g.players.every(p=>p.status==="ACTIVE");}
+function enableModernFlow(){if(!canEnableModern())return;state.game.modernFlow=createModernFlow();state.screen="flow";saveState();render();}
+function modernGame(){return MODERN_GAMES[modernFlow()?.stage??0];}
+function modernActive(){return state.game.players.filter(p=>p.status==="ACTIVE");}
+function modernCouncilCount(){const f=modernFlow(),plan=currentPartyPlan();return MODERN_COUNCILS[plan?.start]?.[f?.stage]??0;}
+function modernExpectedCount(stage=modernFlow().stage){
+ const initial=currentPartyPlan().start;
+ if(stage<=8)return initial-MODERN_COUNCILS[initial].slice(0,stage).reduce((a,b)=>a+b,0);
+ return [null,null,null,null,null,null,null,12,11,10,5,4,3][stage];
+}
+function modernDraft(){const f=modernFlow();return (f.draft||={});}
+function modernCommitRecord(extra){const f=modernFlow();f.records.push({stage:f.stage,name:modernGame().name,at:Date.now(),...extra});}
+function modernAdvance(){const f=modernFlow();f.stage++;f.draft={};f.pending=null;state.current=null;state.screen="flow";saveState();render();}
+function modernGuard(){
+ const f=modernFlow(),g=state.game;
+ if(!f||state.current||f.pending||tribeTransitionStatus())return false;
+ if(activePlayers().length!==modernExpectedCount())return false;
+ if(f.stage<=7 && g.phase!=="PREMERGE")return false;
+ if(f.stage>=8 && f.stage<=11 && g.phase!=="MERGED")return false;
+ if(f.stage>=12 && g.phase!=="FINAL")return false;
+ const requiredTribes=f.stage<=4?3:f.stage===5?(currentPartyPlan().start===23?3:2):f.stage<=7?2:null;
+ if(requiredTribes&&g.tribes.length!==requiredTribes)return false;
+ return true;
+}
+function renderModernFlow(){
+ const f=modernFlow(),g=state.game,stage=f.stage,game=modernGame();
+ if(g.winnerId){state.screen="history";saveState();return render();}
+ if(state.current){state.screen="dashboard";saveState();return render();}
+ const transition=tribeTransitionStatus();
+ let body="";
+ if(f.pending){
+   const p=f.pending, next=p.tribeIds[p.completed.length];
+   body=`<div class="card"><h2>Tribal Council</h2><p>${esc(game.name)} results are locked. ${p.completed.length} of ${p.tribeIds.length} councils complete.</p>
+     <div class="notice"><strong>Next:</strong> ${next==="MERGED"?esc(g.mergedTribeName):esc(tribe(next)?.name||"Tribe")}${p.immuneId?` — ${esc(player(p.immuneId)?.name||"")} immune`:""}</div>
+     <button class="btn primary large" onclick="startModernCouncil()">Begin Next Tribal Council</button>
+     ${p.completed.length===0?`<button class="btn ghost" onclick="correctModernResult()">Correct Result Before Voting</button>`:""}</div>`;
+ }else if(transition){
+   body=`<div class="card">${renderTribalRoundStatus(null,transition)}<p class="small">Complete this transition before starting ${esc(game.name)}. The challenge order is unchanged.</p></div>`;
+ }else if(!modernGuard()){
+   body=`<div class="card"><div class="notice warning"><strong>Host check required.</strong> The show run expects ${modernExpectedCount()} players and the scheduled tribe configuration at this stage; ${activePlayers().length} players are currently active. No result will be recorded until the roster and stage agree.</div><p>Return to the main screen, restore a backup if necessary, or use the host roster tools before any results are locked.</p></div>`;
+ }else{
+   body=`<div class="card"><h2>${esc(game.name)}</h2><p>${esc(game.rules)}</p>${stage===1&&f.advantageTribeId?`<div class="notice"><strong>Memory Advantage:</strong> Privately show ${esc(tribe(f.advantageTribeId)?.name||"the winning tribe")} the Ace and 2 positions, then turn both cards face down before the start.</div>`:""}${stage<8?`<div class="notice"><strong>${modernCouncilCount()===0?"No elimination — advantage challenge":modernCouncilCount()+" losing tribe"+(modernCouncilCount()===1?"":"s")+" attend separate Tribal Councils"}</strong>${modernCouncilCount()===0?" — "+esc(advantageName(stage))+" for the winner.":"; one player eliminated per council."}</div>`:""}</div>`;
+   if([0,1,2,4,6,9,10].includes(stage))body+=renderModernTimer(game);
+   if(stage===1)body+=renderRecallSetup();
+   if(stage===2&&f.recallWinnerId)body+=`<div class="notice"><strong>Head start:</strong> ${esc(tribe(f.recallWinnerId).name)} begins 15 seconds earlier. Start the 5:15 timer; all other tribes join at 5:00.</div>`;
+   if(stage<=7)body+=renderModernScores();
+   else if(stage===8)body+=renderMinority();
+   else if(stage===9)body+=renderClockDuels();
+   else if(stage===10)body+=renderPingWinner();
+   else if(stage===11)body+=renderFinalStand();
+   else body+=renderModernJury();
+ }
+ app.innerHTML=header(g.name)+topbar("Guided Show Run")+`<div class="card"><div class="statgrid"><div class="stat"><span class="small">${stage===12?"Final event":"Challenge"}</span><strong>${stage===12?"Jury":(stage+1)+" / 12"}</strong></div><div class="stat"><span class="small">Players remaining</span><strong>${activePlayers().length}</strong></div><div class="stat"><span class="small">Stage</span><strong>${esc(game.name)}</strong></div></div><div class="show-progress"><div style="width:${Math.min(100,stage/12*100)}%"></div></div></div>`+body+
+ `<div class="actions"><button class="btn ghost" onclick="requestMainScreen()">Return to Main Screen</button><button class="btn ghost" onclick="showHistory()">Game History</button></div><footer>Guided Party Flow • Build ${BUILD_VERSION}</footer>`;
+ updateModernTimerDisplay();
+}
+function modernScoreConfig(){
+ const stage=modernFlow().stage,g=state.game,adv=modernCouncilCount()===0;
+ if(stage===0)return {rows:g.tribes,cols:["Territories captured"],max:[7],min:[0],integer:true,higher:true,totalCap:7,selectWinner:true};
+ if(stage===1)return {rows:g.tribes,cols:["Finish rank (1 = first)"],max:[g.tribes.length],min:[1],integer:true,higher:false,selectWinner:adv};
+ if(stage===2)return {rows:g.tribes,cols:["Standing height (cm)"],max:[10000],min:[0],integer:false,higher:true,selectWinner:adv};
+ if(stage===3)return {rows:g.tribes,cols:["Matched-card points"],max:[16],min:[0],integer:true,higher:true,totalCap:16};
+ if(stage===4)return {rows:g.tribes,cols:THINK_CATEGORIES,max:[5,5,5,5,5],min:[0,0,0,0,0],integer:true,higher:true};
+ if(stage===5)return {rows:g.tribes,cols:["Rounds won"],max:[3],min:[0],integer:true,higher:true};
+ if(stage===6)return {rows:g.tribes,cols:["Correct differences","Incorrect marks"],max:[10,10000],min:[0,0],integer:true,higher:true,eagle:true};
+ if(stage===7)return {rows:g.tribes,cols:["Round 1","Round 2"],max:[30,30],min:[0,0],integer:true,higher:true};
+ throw new Error("Invalid score stage");
+}
+function scoreDraft(){const d=modernDraft();return (d.scores||={});}
+function setModernScore(id,i,value){
+ const f=modernFlow(),d=modernDraft(),conf=modernScoreConfig();
+ if(f.pending||d.locked||!conf.rows.some(r=>r.id===id)||i<0||i>=conf.cols.length)return;
+ (scoreDraft()[id]||=[])[i]=value;saveState();
+}
+function renderModernScores(){
+ const conf=modernScoreConfig(),d=modernDraft(),data=scoreDraft(),stage=modernFlow().stage;
+ if(d.locked)return renderModernRanking(d.locked, d.tiedChoice||[]);
+ if(stage===0&&!d.battlefrontManual)return renderBattlefrontAllocations();
+ if(stage===3&&!d.manualHidden)return renderHiddenGame();
+ if(stage===4&&!d.manualThink)return renderThinkGame();
+ if(stage===5&&!d.manualMind)return renderMindGame();
+ if(stage===7&&!d.manualShuffle)return renderShuffleGame();
+ return (stage===3?renderHiddenMatchKey():"")+`<div class="card"><h3>Record challenge results</h3>${stage===0?`<button class="btn ghost" onclick="switchBattlefrontMode(false)">Enter Full Territory Allocations Instead</button>`:""}${stage===4?"<p class='small'>Enter each tribe’s score after manually cancelling duplicate answers. Reset the 45-second timer for each new category.</p>":stage===3?"<p class='small'>Use the physical board; enter the final point total for each tribe.</p>":stage===7?"<p class='small'>Use equal shot counts in each round; reverse which tribe shoots first.</p>":""}
+ ${conf.cols.map((col,i)=>`<div class="setup-tribe"><h3>${esc(col)}</h3><div class="score-grid">${conf.rows.map(r=>`<label class="score-field">${esc(r.name)}<input type="number" inputmode="${conf.integer?"numeric":"decimal"}" min="${conf.min[i]}" max="${conf.max[i]}" step="${conf.integer?1:"any"}" value="${esc(data[r.id]?.[i]??"")}" oninput="setModernScore('${r.id}',${i},this.value)" aria-label="${esc(r.name+" "+col)}"></label>`).join("")}</div></div>`).join("")}
+ ${stage===6?renderEagleTimes():""}<button class="btn primary large" onclick="lockModernScores()">Calculate Results</button></div>`;
+}
+function switchBattlefrontMode(manual){if(modernFlow()?.stage!==0||modernDraft().locked)return;modernDraft().battlefrontManual=!!manual;saveState();render();}
+let hiddenKeyVisible=false;
+const HIDDEN_DECK=["A","K","Q","J"].flatMap(rank=>["♠","♥","♦","♣"].map(suit=>rank+suit));
+function renderHiddenMatchKey(){
+ const d=modernDraft();
+ return `<div class="card"><h3>Private host answer key</h3><p class="small">Use the four Aces, Kings, Queens and Jacks. Arrange the face-down cards in four rows of four; the numbers refer to positions, no printed grid needed. The key stays fixed for this game.</p>
+ ${d.hiddenKey?`<button class="btn secondary" onclick="toggleHiddenKey()">${hiddenKeyVisible?"Hide Answer Key":"Show Host-Only Answer Key"}</button>${hiddenKeyVisible?`<div class="hidden-grid">${d.hiddenKey.map((c,i)=>`<div class="hidden-card"><span>${i+1}</span><strong style="color:${c.includes("♥")||c.includes("♦")?"#ad2424":"#211b12"}">${esc(c)}</strong></div>`).join("")}</div>`:""}`:`<button class="btn primary" onclick="generateHiddenKey()">Generate Random Key</button>`}
+ <p class="small">Keep the key hidden from players. The host checks physical placements and records tribe point totals below.</p></div>`;
+}
+function generateHiddenKey(){
+ if(modernFlow()?.stage!==3||modernDraft().hiddenKey||!modernGuard())return;
+ modernDraft().hiddenKey=shuffled(HIDDEN_DECK);hiddenKeyVisible=true;saveState();render();
+}
+function toggleHiddenKey(){if(modernFlow()?.stage!==3)return;hiddenKeyVisible=!hiddenKeyVisible;render();}
+function computeModernScores(conf,values){
+ const totals=[];
+ for(const r of conf.rows){
+  const arr=conf.cols.map((_,i)=>{const raw=values[r.id]?.[i];return raw!==undefined&&raw!==null&&String(raw).trim()!==""?Number(raw):NaN;});
+  if(arr.some((v,i)=>!Number.isFinite(v)||v<conf.min[i]||v>conf.max[i]||(conf.integer&&!Number.isInteger(v))))throw new Error("Enter a valid score for every player or tribe in every column.");
+  const total=conf.eagle?arr[0]-arr[1]:arr.reduce((a,b)=>a+b,0);
+  totals.push({id:r.id,name:r.name,total,values:arr});
+ }
+ if(conf.totalCap!==undefined&&totals.reduce((a,r)=>a+r.total,0)>conf.totalCap)throw new Error("Scores exceed the total points available for this challenge.");
+ return totals;
+}
+function selectionForScores(rows,k,best,higher){
+ const sign=(best===higher)?-1:1;
+ const value=r=>r.rankValue??r.total;
+ const sorted=[...rows].sort((a,b)=>sign*(value(a)-value(b)));
+ const cutoff=value(sorted[k-1]);
+ const fixed=sorted.filter(r=>sign*(value(r)-cutoff)<0).map(r=>r.id);
+ const boundary=sorted.filter(r=>value(r)===cutoff).map(r=>r.id);
+ const slots=k-fixed.length;
+ return {rows:sorted,fixed:boundary.length===slots?[...fixed,...boundary]:fixed,tied:boundary.length>slots?boundary:[],slots:boundary.length>slots?slots:0,selectWinner:best};
+}
+function lockModernScores(){
+ if(!modernGuard())return;
+ const conf=modernScoreConfig();
+ let rows;try{rows=computeModernScores(conf,scoreDraft());}catch(e){return alert(e.message);}
+ if(conf.eagle && rows.every(r=>r.values[0]===10&&r.values[1]===0)){
+  const times=modernDraft().eagleTimes||{},a=rows.map(r=>Number(times[r.id]));
+  if(rows.every(r=>String(times[r.id]??"").trim()!==""&&Number.isFinite(Number(times[r.id]))&&Number(times[r.id])>=0&&Number(times[r.id])<=90)&&a[0]!==a[1])rows.forEach((r,i)=>r.rankValue=-a[i]);
+ }
+ lockModernRanking(rows,conf.selectWinner?1:modernCouncilCount(),!!conf.selectWinner,conf.higher);
+}
+function lockModernRanking(rows,k,best,higher){
+ if(!modernGuard()||!k||k>rows.length)return;
+ const d=modernDraft();d.locked=selectionForScores(rows,k,best,higher);d.tiedChoice=[];saveState();render();
+}
+function renderModernRanking(r,choice){
+ const group=r.selectWinner?"winner":"losing tribe"+((r.fixed.length+r.slots)>1?"s":"");
+ const territories=modernFlow().stage===0&&!modernDraft().battlefrontManual&&r.rows.every(x=>x.values.length===7)?Array.from({length:7},(_,i)=>{const max=Math.max(...r.rows.map(x=>x.values[i])),top=r.rows.filter(x=>x.values[i]===max);return "Territory "+(i+1)+": "+(top.length===1?top[0].name:"Unclaimed");}):[];
+ return `<div class="card"><h3>Calculated standings</h3>${territories.length?`<div class="small">${territories.map(esc).join(" • ")}</div>`:""}${[...r.rows].sort((a,b)=>modernFlow().stage===1?a.total-b.total:b.total-a.total).map(x=>`<div class="player"><span>${esc(x.name)}</span><strong>${x.total}</strong></div>`).join("")}
+ ${r.tied.length?`<div class="notice warning"><strong>Relevant tie:</strong> Resolve the tied position${r.slots===1?"":"s"} in person (highest card wins immunity; lowest attends council, Ace high; redraw equal ranks). Then select exactly ${r.slots} of the tied contestant${r.tied.length===1?"":"s"} as the ${group}. Ties that do not affect immunity or elimination need not be broken.</div><div class="vote-grid">${r.tied.map(id=>`<button class="vote-btn ${choice.includes(id)?"selected":""}" onclick="toggleModernTie('${id}')">${esc(r.rows.find(x=>x.id===id).name)}</button>`).join("")}</div>`:""}
+ <div class="notice"><strong>Result:</strong> ${humanList([...r.fixed,...choice].map(id=>esc(r.rows.find(x=>x.id===id)?.name||"?")))||"Awaiting tiebreak"}</div>
+ <div class="actions"><button class="btn ghost" onclick="editModernScores()">Edit Results</button><button class="btn primary" ${choice.length!==r.slots?"disabled":""} onclick="commitModernRanking()">Confirm Result</button></div></div>`;
+}
+function toggleModernTie(id){const d=modernDraft(),r=d.locked;if(!r||!r.tied.includes(id))return;const c=d.tiedChoice||=[];if(c.includes(id))d.tiedChoice=c.filter(x=>x!==id);else if(c.length<r.slots)c.push(id);saveState();render();}
+function editModernScores(){const d=modernDraft();delete d.locked;delete d.tiedChoice;saveState();render();}
+function commitModernRanking(){
+ if(!modernGuard())return;const f=modernFlow(),d=modernDraft(),r=d.locked;if(!r)return;
+ const choice=d.tiedChoice||[];if(choice.length!==r.slots||new Set(choice).size!==choice.length||choice.some(x=>!r.tied.includes(x)))return;
+ const ids=[...r.fixed,...choice];
+ if(f.stage<=2&&modernCouncilCount()===0){
+  const field=["advantageTribeId","recallWinnerId","towerWinnerId"][f.stage];f[field]=ids[0];modernCommitRecord({scores:r.rows,winnerId:ids[0],advantage:advantageName(f.stage),allocations:f.stage===0?d.battlefrontAllocations:undefined,battlefrontRounds:d.battlefrontRounds,tiebreakIds:choice});modernAdvance();return;
+ }
+ if(f.stage<=7){
+  if(ids.length!==modernCouncilCount()||ids.some(id=>!tribeActivePlayers(id).length))return alert("The recorded losing tribes are invalid.");
+  modernCommitRecord({scores:r.rows,losingTribeIds:ids,tiebreakIds:choice,hiddenAnswerKey:f.stage===3?d.hiddenKey:undefined,mindHistory:f.stage===5?d.mind?.history:undefined,eagleTimes:f.stage===6?d.eagleTimes:undefined});queueModernCouncils(ids,null);return;
+ }
+ modernCommitRecord({scores:r.rows,winnerId:ids[0],tiebreakIds:choice,choices:f.stage===8?d.minority:undefined});queueModernCouncils(["MERGED"],ids[0]);
+}
+function queueModernCouncils(ids,immuneId){
+ const f=modernFlow(),g=state.game;
+ f.pending={tribeIds:[...ids],completed:[],immuneId:immuneId||null};
+ if(ids[0]!=="MERGED")g.tribalRound={expectedCouncils:ids.length,completedTribeIds:[],startedAt:Date.now()};
+ saveState();render();
+}
+function correctModernResult(){
+ const f=modernFlow(),g=state.game,p=f?.pending;
+ if(!p||state.current||p.completed.length)return;
+ if(prompt("Enter host PIN to correct the unvoted result:")!==g.hostPin)return;
+ if(!confirm("Unlock this challenge result? No votes have been cast."))return;
+ f.records.pop();f.pending=null;g.tribalRound=null;delete f.draft.locked;delete f.draft.tiedChoice;
+ if(f.stage===10)f.pingWinnerId=null;
+ saveState();render();
+}
+function startModernCouncil(){
+ const f=modernFlow(),p=f?.pending,g=state.game;if(!p||state.current)return;
+ const id=p.tribeIds[p.completed.length];if(!id)return;
+ const ps=id==="MERGED"?modernActive():tribeActivePlayers(id),immuneId=p.immuneId;
+ if(ps.length<2||immuneId&&!ps.some(x=>x.id===immuneId))return alert("Invalid Tribal Council roster. Restore a backup or correct the host setup.");
+ state.current={mode:"elimination",eliminationCount:1,tribeId:id,tribeName:id==="MERGED"?g.mergedTribeName:tribe(id).name,voterIds:ps.map(x=>x.id),targetIds:ps.map(x=>x.id),immunityIds:immuneId?[immuneId]:[],idolImmunityIds:[],votes:{},voterIndex:0,justRecorded:false,stage:"setup",revealOrder:[],revealIndex:0,revealCounts:{},announced:false,startedAt:Date.now(),modernStage:f.stage,flowSource:modernGame().name};
+ state.screen="councilSetup";saveState();render();
+}
+function finishModernCouncil(c,loserIds){
+ const f=modernFlow(),g=state.game,p=f?.pending;
+ if(!p||p.tribeIds[p.completed.length]!==c.tribeId||c.modernStage!==f.stage)throw new Error("Invalid guided council completion");
+ p.completed.push(c.tribeId);
+ const record=f.records[f.records.length-1];(record.eliminatedIds||=[]).push(...loserIds);
+ state.current=null;
+ if(p.completed.length===p.tribeIds.length){g.tribalRound=null;modernAdvance();}
+ else{state.screen="flow";saveState();render();}
+}
+function minorityDraft(){const d=modernDraft();return (d.minority||=Array.from({length:5},()=>({})));}
+function setMinorityChoice(round,id,value){
+ const f=modernFlow(),d=modernDraft();if(f.stage!==8||d.locked||f.pending||round<0||round>4||!modernActive().some(p=>p.id===id)||!["","A","B","C"].includes(value))return;
+ minorityDraft()[round][id]=value;saveState();
+}
+function scoreMinority(round,ids){
+ if(!ids.every(id=>["A","B","C"].includes(round[id])))return null;
+ const counts={A:0,B:0,C:0};ids.forEach(id=>counts[round[id]]++);
+ const nonempty=Object.keys(counts).filter(c=>counts[c]>0);
+ const min=Math.min(...nonempty.map(c=>counts[c])),least=nonempty.filter(c=>counts[c]===min);
+ return {counts,winning:least.length===1?least[0]:null,points:Object.fromEntries(ids.map(id=>[id,least.length===1&&round[id]===least[0]?1:0]))};
+}
+function showMinorityRound(i){if(i>=0&&i<5){modernDraft().minorityRound=i;saveState();render();}}
+function checkMinorityRound(){const i=modernDraft().minorityRound||0;if(!scoreMinority(minorityDraft()[i],modernActive().map(p=>p.id)))return alert("Record all players’ revealed selections first.");saveState();render();}
+function lockMinorityRanking(){
+ if(!modernGuard())return;const ps=modernActive(),ids=ps.map(p=>p.id),rounds=minorityDraft().map(r=>scoreMinority(r,ids));if(rounds.some(r=>!r))return alert("All five rounds must have complete choices.");
+ const rows=ps.map(p=>({id:p.id,name:p.name,total:rounds.reduce((sum,r)=>sum+r.points[p.id],0),values:rounds.map(r=>r.points[p.id])}));
+ lockModernRanking(rows,1,true,true);
+}
+function clockPairs(){return modernDraft().pairs||[];}
+function makeClockPairs(){
+ if(!modernGuard()||modernFlow().stage!==9||clockPairs().length)return;
+ const ids=shuffled(modernActive().map(p=>p.id));if(ids.length!==10)return;
+ modernDraft().pairs=Array.from({length:5},(_,i)=>({ids:ids.slice(i*2,i*2+2),times:["",""],rematches:[]}));
+ saveState();render();
+}
+function clockResult(pair){
+ const times=pair.times.map(raw=>String(raw).trim()!==""?Number(raw):NaN);
+ if(times.some(t=>!Number.isFinite(t)||t<0||t>300||Math.abs(t*100-Math.round(t*100))>0.0001))return null;
+ const errors=times.map(t=>Math.abs(Math.round(t*100)-1000));
+ return {times,errors,tie:errors[0]===errors[1],winnerId:errors[0]===errors[1]?null:pair.ids[errors[0]<errors[1]?0:1]};
+}
+function correctClockPair(i){const p=clockPairs()[i];if(!modernGuard()||modernFlow().stage!==9||!p?.winnerId||!confirm("Unlock these stopwatch readings for correction?"))return;delete p.winnerId;delete p.loserId;saveState();render();}
+function finishClockDuels(){
+ if(!modernGuard()||modernFlow().stage!==9)return;const pairs=clockPairs();if(pairs.length!==5||!pairs.every(p=>p.winnerId&&p.loserId))return;
+ const ids=pairs.map(p=>p.loserId);if(new Set(ids).size!==5||ids.some(id=>player(id)?.status!=="ACTIVE"))return alert("Invalid elimination list.");
+ if(!confirm("Confirm these five players are eliminated: "+humanList(ids.map(id=>player(id).name))+"?"))return;
+ modernCommitRecord({pairs:JSON.parse(JSON.stringify(pairs)),eliminatedIds:ids});eliminateFlowPlayers(ids,"Against the Clock");modernAdvance();
+}
+function renderFinalStand(){
+ const f=modernFlow(),d=modernDraft(),eligible=modernActive().filter(p=>p.id!==f.pingWinnerId);
+ return `<div class="card"><h3>${esc(player(f.pingWinnerId)?.name||"The Ping Pong winner")} chooses the duelists</h3>${d.duelIds?.length===2?`<div class="notice">${d.duelIds.map(id=>esc(player(id).name)).join(" vs. ")}<br>Safe: ${modernActive().filter(p=>!d.duelIds.includes(p.id)).map(p=>esc(p.name)).join(", ")}</div><label>Who collapsed the tower?</label><select id="modernJengaLoser">${selectOptions(d.duelIds.map(player),"","Choose loser…")}</select><button class="btn danger large" onclick="finishModernFinalStand()">Confirm Final Elimination</button><button class="btn ghost" onclick="correctModernDuelists()">Correct Competitors</button>`:`
+ <label>Competitor 1</label><select id="modernJenga1">${selectOptions(eligible)}</select>
+ <label>Competitor 2</label><select id="modernJenga2">${selectOptions(eligible)}</select>
+ <button class="btn primary large" onclick="lockModernDuelists()">Lock In Competitors</button>`}</div>`;
+}
+function correctModernDuelists(){if(modernGuard()&&modernFlow().stage===11&&confirm("Unlock the duelists for correction?")){delete modernDraft().duelIds;saveState();render();}}
+function lockModernDuelists(){
+ if(!modernGuard()||modernFlow().stage!==11)return;const ids=[document.getElementById("modernJenga1")?.value,document.getElementById("modernJenga2")?.value];
+ if(new Set(ids).size!==2||ids.some(id=>id===modernFlow().pingWinnerId||!modernActive().some(p=>p.id===id)))return alert("Choose two different eligible competitors.");
+ modernDraft().duelIds=ids;saveState();render();
+}
+function finishModernFinalStand(){
+ if(!modernGuard()||modernFlow().stage!==11)return;const id=document.getElementById("modernJengaLoser")?.value,d=modernDraft();if(!d.duelIds?.includes(id))return alert("Select the player who collapsed the tower.");
+ if(!confirm("Eliminate "+player(id).name+"?"))return;
+ modernCommitRecord({duelIds:d.duelIds,eliminatedIds:[id]});eliminateFlowPlayers([id],"Final Stand");modernActive().forEach(p=>p.status="FINALIST");state.game.phase="FINAL";modernAdvance();
+}
+function modernTimer(){return modernDraft().timer||=( {duration:defaultModernSeconds(),remaining:defaultModernSeconds(),deadline:null} );}
+function timerSeconds(t){return t.deadline===null?t.remaining:Math.max(0,Math.ceil((t.deadline-Date.now())/1000));}
+function renderModernTimer(){
+ const t=modernTimer();return `<div class="card timer-card"><div class="timer-heading"><h3>Challenge timer</h3><span class="small">Optional host control</span></div><div id="modernTimerDisplay" class="timer-display">00:00</div><div class="score-grid"><label>Duration (seconds)<input id="modernTimerDuration" type="number" value="${t.duration}" min="0" max="7200" step="1" ${t.deadline!==null?"disabled":""} onchange="setModernTimerDuration(this.value)"></label></div><div class="actions"><button id="modernTimerToggle" class="btn primary" onclick="toggleModernTimer()">Start</button><button class="btn secondary" onclick="resetModernTimer()">Reset</button></div><div class="small">The timer never advances the game or eliminates a player automatically.</div></div>`;
+}
+function setModernTimerDuration(value){const t=modernTimer(),n=Number(value);if(!Number.isInteger(n)||n<0||n>7200||t.deadline!==null)return;Object.assign(t,{duration:n,remaining:n});saveState();updateModernTimerDisplay();}
+function toggleModernTimer(){const t=modernTimer();if(t.deadline!==null){t.remaining=timerSeconds(t);t.deadline=null;}else if(t.remaining>0)t.deadline=Date.now()+t.remaining*1000;saveState();render();}
+function resetModernTimer(){const t=modernTimer();t.remaining=t.duration;t.deadline=null;saveState();render();}
+function updateModernTimerDisplay(){
+ const el=document.getElementById("modernTimerDisplay");if(!el||!modernFlow())return;
+ const t=modernTimer(),n=timerSeconds(t);
+ if(n===0&&t.deadline!==null){t.deadline=null;t.remaining=0;saveState();}
+ el.classList?.toggle("last-seconds",n<=5);
+ el.textContent=String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0");
+ const button=document.getElementById("modernTimerToggle"),input=document.getElementById("modernTimerDuration");
+ if(button){button.textContent=t.deadline!==null?"Pause":"Start";button.disabled=t.deadline===null&&n===0;}
+ if(input)input.disabled=t.deadline!==null;
+}
+
+function openModernFlow(){hiddenKeyVisible=false;if(state.current)return resumeCurrentCouncil();if(!modernFlow())return;if(state.game.winnerId)return showHistory();state.screen="flow";saveState();render();}
+if(typeof setInterval==="function")setInterval(updateModernTimerDisplay,250);
+
+
+// v5 event-specific controllers. The original anonymous council engine above is unchanged.
+function oldGuidedGame(){
+ const g=state.game,f=g?.modernFlow;
+ if(!f||f.schema===5||g.winnerId)return false;
+ if(f.stage===0&&!f.records?.length&&!f.pending&&!state.current&&Object.keys(f.draft||{}).every(k=>k==="timer"||k==="scores"&&!Object.keys(f.draft.scores||{}).length)){f.schema=5;f.draft={};saveState();return false;}
+ return true;
+}
+function renderOldGuidedGame(){
+ app.innerHTML=header(state.game.name)+`<div class="card"><h2>Previous guided game detected</h2><p>This build changes the stage schedule. To protect your existing votes and results, back up this game and finish it using v4.0, or start a fresh v5 game.</p><button class="btn primary" onclick="backupGame()">Backup Game</button><button class="btn danger" onclick="resetGame()">Start Fresh Game</button></div><footer>Build ${BUILD_VERSION}</footer>`;
+}
+function advantageName(stage){return ["Memory Advantage","15-second Tower head start","Private Hidden Match clue"][stage]||"";}
+function defaultModernSeconds(){return modernFlow()?.stage===2&&modernFlow().recallWinnerId?315:modernFlow()?.stage===9?30:modernGame().seconds||0;}
+function tribeScoreRows(scores){return state.game.tribes.map(t=>({id:t.id,name:t.name,total:scores[t.id]||0,values:[scores[t.id]||0]}));}
+function scoreBoard(rows){return `<div class="statgrid score-board">${rows.map((r,i)=>`<div class="stat tribe-stat" style="--tribe:${["#70aee9","#f0a05c","#7bcaa0"][Math.max(0,state.game.tribes.findIndex(t=>t.id===r.id))%3]}"><span>${esc(r.name)}</span><strong>${esc(r.total)}</strong></div>`).join("")}</div>`;}
+function renderEagleTimes(){
+ const d=modernDraft();
+ return `<div class="setup-tribe"><h3>Perfect-score finish times</h3><p class="small">Only needed if both tribes find all ten with no mistakes. Enter seconds from start (0–90). Otherwise a relevant tie uses the card draw.</p><div class="score-grid">${state.game.tribes.map(t=>`<label>${esc(t.name)}<input type="number" min="0" max="90" step=".01" value="${esc(d.eagleTimes?.[t.id]??"")}" oninput="setEagleTime('${t.id}',this.value)"></label>`).join("")}</div><p class="small">Use the printed answer key, or load a PNG/JPEG of it here (host only).</p><input type="file" accept="image/png,image/jpeg" onchange="loadEagleKey(event)">${d.eagleKey?`<details><summary>Show private answer image</summary><img style="width:100%;height:auto" alt="Private Eagle Eye answer key" src="${esc(d.eagleKey)}"></details>`:""}</div>`;
+}
+function loadEagleKey(event){
+ const file=event.target.files?.[0];if(modernFlow()?.stage!==6||!file)return;
+ if(!["image/png","image/jpeg"].includes(file.type)||file.size>1200000)return alert("Choose a PNG or JPEG answer image under 1.2 MB.");
+ const reader=new FileReader();reader.onload=()=>{if(modernFlow()?.stage!==6)return;const d=modernDraft(),old=d.eagleKey;d.eagleKey=reader.result;try{saveState();}catch{d.eagleKey=old;return alert("Not enough storage for the image. Use the printed key.");}render();};reader.readAsDataURL(file);
+}
+function setEagleTime(id,value){if(modernFlow()?.stage!==6||modernDraft().locked)return;(modernDraft().eagleTimes||={})[id]=value;saveState();}
+function renderRecallSetup(){
+ const d=modernDraft(),f=modernFlow();
+ return `<div class="card"><h3>Private card setup</h3><p>Arrange three different grids face down. After a round, start the 10-second debrief timer above; do not let waiting players observe.</p>${d.recallKeys?`<details><summary>Host-only layouts (tap to view)</summary>${state.game.tribes.map(t=>`<h3>${esc(t.name)}${f.advantageTribeId===t.id?" — Memory Advantage":""}</h3><div class="recall-grid">${d.recallKeys[t.id].map(c=>`<div class="hidden-card"><strong>${c}</strong></div>`).join("")}</div>`).join("")}</details>`:`<button class="btn primary" onclick="generateRecallKeys()">Generate three private layouts</button>`}</div>`;
+}
+function generateRecallKeys(){
+ if(!modernGuard()||modernFlow().stage!==1||modernDraft().recallKeys)return;
+ const seen=new Set(),keys={};for(const t of state.game.tribes){let k;do{k=shuffled(["A","2","3","4","5","6","7","8","9"]);}while(seen.has(k.join()));seen.add(k.join());keys[t.id]=k;}
+ modernDraft().recallKeys=keys;saveState();render();
+}
+
+// Battlefront: complete allocations are locked before any public reveal.
+function battlefrontResult(tribes,a,n=7,budget=30){
+ const rows=tribes.map(t=>({id:t.id,name:t.name,total:0,values:Array.from({length:n},(_,i)=>{const v=a[t.id]?.[i];return v!==undefined&&v!==null&&String(v).trim()!==""?Number(v):NaN;})}));
+ if(rows.some(r=>r.values.some(x=>!Number.isInteger(x)||x<0||x>budget)||r.values.reduce((sum,x)=>sum+x,0)!==budget))throw new Error("Each tribe must allocate exactly "+budget+" whole chips across "+n+" territories.");
+ for(let i=0;i<n;i++){const high=Math.max(...rows.map(r=>r.values[i])),best=rows.filter(r=>r.values[i]===high);if(best.length===1)best[0].total++;}
+ return rows;
+}
+function bfState(){const d=modernDraft();return d.bf||=( {ids:state.game.tribes.map(t=>t.id),n:7,budget:30,round:1,reveal:null} );}
+function bfWinner(rows,i){const high=Math.max(...rows.map(r=>r.values[i])),top=rows.filter(r=>r.values[i]===high);return top.length===1?top[0].id:null;}
+function bfOrder(rows,n){
+ // Exhaustively search at most 7! permutations, maximizing the first point
+ // at which a winner is mathematically guaranteed, then keeping scores close.
+ const owners=Array.from({length:n},(_,i)=>bfWinner(rows,i));let best=null,bestMetric=-Infinity;
+ function visit(order,left,scores,certainty,spread){
+  if(!left.length){const metric=certainty*1000-spread;if(metric>bestMetric){bestMetric=metric;best=order;}return;}
+  for(const i of left){
+   const next={...scores};if(owners[i])next[owners[i]]=(next[owners[i]]||0)+1;
+   const vals=rows.map(r=>next[r.id]||0).sort((a,b)=>b-a),remaining=left.length-1;
+   const now=certainty===n+1&&vals[0]>vals[1]+remaining?order.length+1:certainty;
+   visit([...order,i],left.filter(x=>x!==i),next,now,spread+vals[0]-vals[1]);
+  }
+ }
+ visit([],Array.from({length:n},(_,i)=>i),{},n+1,0);return best;
+}
+function setBattlefrontAllocation(tid,i,value){
+ const d=modernDraft(),b=bfState();if(modernFlow()?.stage!==0||d.locked||b.reveal||!b.ids.includes(tid)||i<0||i>=b.n)return;
+ (d.battlefrontAllocations||={})[tid]??=[];d.battlefrontAllocations[tid][i]=value;saveState();
+}
+function renderBattlefrontAllocations(){
+ const d=modernDraft(),b=bfState(),a=d.battlefrontAllocations||{},tribes=b.ids.map(tribe);
+ if(b.reveal)return renderBattlefrontReveal();
+ return `<div class="card"><h3>${b.round===1?"Private allocation lock":"Sudden-death round "+b.round}</h3><p>Enter the written allocations before anyone places chips. Each tribe has ${b.budget} chips for ${b.n} territories.</p><div class="score-grid">${tribes.map(t=>`<div class="setup-tribe"><h3>${esc(t.name)}</h3>${Array.from({length:b.n},(_,i)=>`<label class="score-field">Territory ${i+1}<input type="number" inputmode="numeric" min="0" max="${b.budget}" value="${esc(a[t.id]?.[i]??"")}" oninput="setBattlefrontAllocation('${t.id}',${i},this.value)"></label>`).join("")}</div>`).join("")}</div><button class="btn primary large" onclick="lockBattlefrontAllocations()">Lock Allocations</button>${b.round===1?`<button class="btn ghost" onclick="switchBattlefrontMode(true)">Manual scoring fallback</button>`:""}</div>`;
+}
+function lockBattlefrontAllocations(){
+ if(!modernGuard()||modernFlow().stage!==0)return;const d=modernDraft(),b=bfState();if(b.reveal)return;
+ try{
+  const rows=battlefrontResult(b.ids.map(tribe),d.battlefrontAllocations||{},b.n,b.budget),order=bfOrder(rows,b.n);
+  b.reveal={rows,order,index:0,cups:0,ready:false,scores:Object.fromEntries(rows.map(r=>[r.id,0]))};if(d.timer?.deadline){d.timer.remaining=timerSeconds(d.timer);d.timer.deadline=null;}
+ }catch(e){return alert(e.message);}
+ saveState();render();
+}
+function bfCupOrder(r,i){return [...r.rows].sort((a,b)=>a.values[i]-b.values[i]).map(x=>x.id);}
+function bfVisibleTiles(b){
+ const r=b.reveal;if(!r)return [];
+ return Array.from({length:b.n},(_,i)=>{const j=r.order.indexOf(i),done=j<r.index,active=j===r.index;return {i,done,active,owner:done?bfWinner(r.rows,i):null,cups:done?bfCupOrder(r,i):active?bfCupOrder(r,i).slice(0,r.cups):[]};});
+}
+function renderBattlefrontReveal(){
+ const b=bfState(),r=b.reveal,tiles=bfVisibleTiles(b),i=r.order[r.index],order=i===undefined?[]:bfCupOrder(r,i);
+ if(!r.ready)return `<div class="card"><h3>Allocations locked</h3><p>Bring each tribe into the room separately to place their chips under the cups. No changes to written allocations.</p><button class="btn primary large" onclick="beginBattlefrontReveal()">All cups ready — Begin Reveal</button><button class="btn ghost" onclick="unlockBattlefront()">Correct locked entry before reveal</button></div>`;
+ return `<div class="card"><h3>Territory reveal · Round ${b.round}</h3>${scoreBoard(r.rows.map(x=>({id:x.id,name:x.name,total:r.scores[x.id]})))}<div class="territory-grid">${tiles.map(t=>`<div class="territory ${t.done?"done":t.active?"current":""}"><strong>Territory ${t.i+1}</strong><span>${t.done?t.owner?esc(tribe(t.owner).name):"Neutral":t.active?"Revealing":"Unrevealed"}</span>${t.cups.map(id=>`<small>${esc(tribe(id).name)}: ${r.rows.find(x=>x.id===id).values[t.i]}</small>`).join("")}</div>`).join("")}</div>
+ ${i===undefined?`<button class="btn primary large" onclick="finishBattlefrontRound()">Complete Round</button>`:`<div class="notice"><strong>Lift ${esc(tribe(order[r.cups]).name)}’s cup in territory ${i+1}</strong><br>Check the chip count, then reveal it.</div><button class="btn primary large" onclick="revealBattlefrontCup()">Reveal Cup</button>`}</div>`;
+}
+function beginBattlefrontReveal(){const r=bfState().reveal;if(r&&!r.ready){r.ready=true;saveState();render();}}
+function unlockBattlefront(){const b=bfState();if(b.reveal&&!b.reveal.ready&&prompt("Host PIN to unlock:")===state.game.hostPin){b.reveal=null;saveState();render();}}
+function revealBattlefrontCup(){
+ if(!modernGuard()||modernFlow().stage!==0)return;const b=bfState(),r=b.reveal;if(!r?.ready||r.index>=b.n)return;
+ const i=r.order[r.index];r.cups++;
+ if(r.cups===r.rows.length){const owner=bfWinner(r.rows,i);if(owner)r.scores[owner]++;r.index++;r.cups=0;}
+ saveState();render();
+}
+function finishBattlefrontRound(){
+ if(!modernGuard()||modernFlow().stage!==0)return;const d=modernDraft(),b=bfState(),r=b.reveal;if(!r?.ready||r.index!==b.n)return;
+ if(!(d.battlefrontRounds||=[]).some(x=>x.round===b.round))d.battlefrontRounds.push({rows:r.rows,order:r.order,round:b.round});
+ const high=Math.max(...Object.values(r.scores)),top=b.ids.filter(id=>r.scores[id]===high);
+ if(top.length>1){d.bf={ids:top,n:3,budget:10,round:b.round+1,reveal:null};d.battlefrontAllocations={};d.timer={duration:180,remaining:180,deadline:null};saveState();render();return;}
+ lockModernRanking(r.rows,1,true,true);
+}
+
+// Hidden Match. Only the host sees the generated solution. Tentative placements
+// never reveal which card is right until the tribe commits its identification.
+function hiddenState(){
+ const d=modernDraft();return d.hiddenGame||=( {ready:false,order:shuffled(state.game.tribes.map(t=>t.id)),turn:0,matches:{},placements:{},selected:null,phase:"setup",message:"",deadline:null} );
+}
+function hiddenScores(h=hiddenState()){const scores={};Object.values(h.matches).forEach(x=>scores[x.tribeId]=(scores[x.tribeId]||0)+1);return scores;}
+function hiddenActive(h=hiddenState()){return h.order[h.turn%h.order.length];}
+function cardText(c){return `<strong class="${/[♥♦]/.test(c)?"red-suit":""}">${esc(c)}</strong>`;}
+function renderHiddenGame(){
+ const d=modernDraft(),h=hiddenState(),key=d.hiddenKey;
+ if(!key||!h.ready)return `<div class="card"><h3>Private host setup</h3><p>Arrange these cards face down in four rows, matching the diagram. Lay the duplicate cards face up beside them.</p>${key?`<div class="hidden-grid">${key.map((c,i)=>`<div class="hidden-card"><span>${i+1}</span>${cardText(c)}</div>`).join("")}</div>${modernFlow().towerWinnerId?`<div class="notice">Privately show ${esc(tribe(modernFlow().towerWinnerId).name)} one exact card and its position: ${esc(key[0])}, position 1. No free point.</div>`:""}<button class="btn primary large" onclick="beginHiddenGame()">Setup complete — hide answer key</button>`:`<button class="btn primary" onclick="generateHiddenKey()">Generate private layout</button>`}<button class="btn ghost" onclick="setManualChallenge('manualHidden')">Manual scoring fallback</button></div>`;
+ const total=Object.keys(h.matches).length,placed=Object.values(h.placements);
+ return `<div class="card"><h3>${total===16?"All cards matched":esc(tribe(hiddenActive(h)).name)+"’s turn"}</h3>${scoreBoard(tribeScoreRows(hiddenScores(h)))}<div class="notice">${esc(h.message||"Ask the active tribe to make two physical placements.")} · ${16-total} points left</div>
+ ${h.phase==="placing"||h.phase==="guess"?`<div class="timer-display" id="hiddenTimerDisplay">${remainingDeadline(h.deadline)}s</div>`:""}
+ <div class="hidden-grid">${key.map((_,i)=>{const m=h.matches[i],p=h.placements[i];return `<button class="hidden-card ${m?"matched":p?"tentative":""}" ${m||!["placing","guess"].includes(h.phase)?"disabled":""} onclick="${h.phase==="guess"?"identifyHidden("+i+")":"placeHidden("+i+")"}"><span>${i+1}</span>${m?cardText(m.card):p?cardText(p):"?"}${m?`<small>${esc(tribe(m.tribeId).name)}</small>`:""}</button>`;}).join("")}</div>
+ ${h.phase==="placing"?`<div class="card-pool">${HIDDEN_DECK.filter(c=>!Object.values(h.matches).some(x=>x.card===c)).map(c=>`<button class="hidden-card ${h.selected===c?"tentative":""}" ${placed.includes(c)?"disabled":""} onclick="chooseHiddenCard('${c}')">${cardText(c)}</button>`).join("")}</div><div class="actions"><button class="btn secondary" onclick="clearHiddenPlacements()">Clear placements</button><button class="btn primary" ${placed.length!==2?"disabled":""} onclick="validateHidden()">Validate two cards</button><button class="btn ghost" onclick="passHidden('Time expired — next tribe')">End turn / timeout</button></div>`:
+ h.phase==="guess"?`<p>Ask which placement is correct; then tap that square.</p><button class="btn ghost" onclick="passHidden('Time expired — next tribe')">End turn / timeout</button>`:
+ total===16?`<button class="btn primary large" onclick="finishHiddenGame()">Confirm match scores</button>`:`<button class="btn primary large" onclick="startHiddenAttempt()">Start 20-second attempt</button>`}
+ <button class="btn ghost" onclick="undoHiddenAttempt()">Undo last finished attempt (host)</button></div>`;
+}
+function beginHiddenGame(){const h=hiddenState();if(!modernDraft().hiddenKey||h.ready)return;h.ready=true;h.phase="waiting";hiddenKeyVisible=false;saveState();render();}
+function remainingDeadline(d){return d?Math.max(0,Math.ceil((d-Date.now())/1000)):0;}
+function startHiddenAttempt(){const h=hiddenState();if(!h.ready||h.phase!=="waiting"||Object.keys(h.matches).length===16)return;h.phase="placing";h.placements={};h.selected=null;h.deadline=Date.now()+20000;h.message="Place two cards";saveState();render();}
+function chooseHiddenCard(c){const h=hiddenState();if(h.phase!=="placing"||!HIDDEN_DECK.includes(c)||Object.values(h.matches).some(x=>x.card===c)||Object.values(h.placements).includes(c))return;h.selected=c;saveState();render();}
+function placeHidden(i){const h=hiddenState();if(h.phase!=="placing"||h.matches[i]||i<0||i>=16)return;if(h.placements[i]&&!h.selected){delete h.placements[i];}else if(h.selected&&(Object.keys(h.placements).length<2||h.placements[i])){h.placements[i]=h.selected;h.selected=null;}saveState();render();}
+function clearHiddenPlacements(){const h=hiddenState();if(h.phase!=="placing")return;h.placements={};h.selected=null;saveState();render();}
+function hiddenAttemptDone(correct,message,pass){
+ const h=hiddenState(),key=modernDraft().hiddenKey,id=hiddenActive(h);
+ h.undo={matches:JSON.parse(JSON.stringify(h.matches)),turn:h.turn,message:h.message};
+ for(const i of correct)h.matches[i]={card:key[i],tribeId:id};
+ if(Object.keys(h.matches).length===15){const final=key.findIndex((_,i)=>!h.matches[i]);h.matches[final]={card:key[final],tribeId:id};message+=" Final card also awarded.";}
+ h.message=message;h.placements={};h.selected=null;h.deadline=null;h.phase=Object.keys(h.matches).length===16?"done":"waiting";if(pass)h.turn++;saveState();render();
+}
+function validateHidden(){
+ const h=hiddenState(),key=modernDraft().hiddenKey;if(h.phase!=="placing"||Object.keys(h.placements).length!==2)return;
+ // Host may enter a physical placement just after the visible deadline. Host
+ // decides whether the tribe placed in time; the timer does not auto-mutate.
+ const correct=Object.keys(h.placements).filter(i=>key[i]===h.placements[i]);
+ if(correct.length===1){h.phase="guess";h.deadline=Date.now()+20000;h.message="Exactly one is correct. Identify it.";saveState();render();}
+ else hiddenAttemptDone(correct,correct.length===2?"Both correct — two points. Continue.":"Neither correct — next tribe.",!correct.length);
+}
+function identifyHidden(i){const h=hiddenState();if(h.phase!=="guess"||!h.placements[i])return;const yes=modernDraft().hiddenKey[i]===h.placements[i];hiddenAttemptDone(yes?[i]:[],yes?"Correct identification — one point. Continue.":"Wrong identification — return both. Next tribe.",!yes);}
+function passHidden(message){const h=hiddenState();if(!["placing","guess"].includes(h.phase))return;hiddenAttemptDone([],message,true);}
+function undoHiddenAttempt(){const h=hiddenState();if(!h.undo||!["waiting","done"].includes(h.phase)||prompt("Host PIN:")!==state.game.hostPin||!confirm("Undo the entire last attempt; correct the physical cards too?"))return;Object.assign(h,h.undo,{phase:"waiting",placements:{},selected:null,deadline:null,undo:null});saveState();render();}
+function finishHiddenGame(){const h=hiddenState();if(Object.keys(h.matches).length!==16)return;lockModernRanking(tribeScoreRows(hiddenScores(h)),modernCouncilCount(),false,true);}
+function setManualChallenge(field){if(!["manualHidden","manualThink","manualMind","manualShuffle"].includes(field)||prompt("Host PIN for manual fallback:")!==state.game.hostPin)return;modernDraft()[field]=true;saveState();render();}
+
+// Think Different: host tallies the spoken lists, never types the answers.
+function renderThinkGame(){
+ const d=modernDraft(),i=d.thinkRound||0,rows=state.game.tribes,totals=rows.map(t=>({id:t.id,name:t.name,total:(scoreDraft()[t.id]||[]).slice(0,i).reduce((s,n)=>s+Number(n),0)}));
+ if(i===5)return `<div class="card"><h3>Five rounds complete</h3>${scoreBoard(totals)}<button class="btn primary large" onclick="lockModernScores()">Calculate Results</button><button class="btn ghost" onclick="backThinkRound()">Correct last round</button></div>`;
+ return `<div class="card"><div class="kicker">Round ${i+1} of 5</div><h2>${THINK_CATEGORIES[i]}</h2>${scoreBoard(totals)}<p>After all lists are revealed, enter the points earned by each tribe (0–5).</p><div class="score-grid">${rows.map(t=>`<label class="score-field">${esc(t.name)}<input type="number" min="0" max="5" step="1" inputmode="numeric" value="${esc(scoreDraft()[t.id]?.[i]??"")}" oninput="setModernScore('${t.id}',${i},this.value)"></label>`).join("")}</div><button class="btn primary large" onclick="nextThinkRound()">Lock round scores</button>${i?`<button class="btn ghost" onclick="backThinkRound()">Previous round — correct</button>`:""}</div>`;
+}
+function nextThinkRound(){const d=modernDraft(),i=d.thinkRound||0;if(i>=5)return;if(state.game.tribes.some(t=>{const v=scoreDraft()[t.id]?.[i];return String(v??"").trim()===""||!Number.isInteger(Number(v))||Number(v)<0||Number(v)>5;}))return alert("Enter a whole-number score from zero to five for each tribe.");d.thinkRound=i+1;d.timer={duration:45,remaining:45,deadline:null};saveState();render();}
+function backThinkRound(){const d=modernDraft();if(d.thinkRound>0){d.thinkRound--;saveState();render();}}
+
+// Mind Meld: hold a single word chain, with fair rotating starts.
+const MIND_STARTERS=[["Cactus","Violin"],["Toaster","Penguin"],["Hammer","Cloud"],["Octopus","Carpet"],["Button","Volcano"],["Spoon","Zebra"],["Stapler","Waterfall"],["Kangaroo","Candle"],["Broom","Turtle"],["Helmet","Grapes"],["Ladder","Owl"],["Teapot","Glacier"],["Scissors","Hippo"],["Mailbox","Pineapple"],["Pencil","Whale"],["Carrot","Drum"],["Glove","Lighthouse"],["Kettle","Butterfly"],["Coconut","Ruler"],["Basket","Comet"]];
+function mindState(){const d=modernDraft();return d.mind||=( {order:shuffled(state.game.tribes.map(t=>t.id)),bank:shuffled(MIND_STARTERS),scores:{},round:0,turn:0,phase:"ready",history:[],tie:false,attempt:0} );}
+function mindLeaders(m){const high=Math.max(...m.order.map(id=>m.scores[id]||0));return m.order.filter(id=>(m.scores[id]||0)===high);}
+function mindPlayers(m){return m.tie?m.tieIds:m.order;}
+function mindCurrent(m){const ids=mindPlayers(m);return ids[m.turn%ids.length];}
+function renderMindGame(){
+ const m=mindState(),ids=mindPlayers(m);
+ return `<div class="card"><h3>${m.tie?"Sudden death":"Mind Meld · Round "+Math.min(3,m.round+(m.phase==="ready"?1:0))}</h3>${scoreBoard(tribeScoreRows(m.scores))}
+ ${m.phase==="ready"?`<p>Starting tribe: ${esc(tribe(ids[m.tie?0:m.round%ids.length]).name)}</p><button class="btn primary large" onclick="startMindRound()">Reveal starting words &amp; start round</button>`:
+ m.phase==="playing"?`<div class="word-pair">${m.words.map(w=>`<div>${esc(w)}</div>`).join("")}</div><div class="notice">Current pair: ${esc(tribe(mindCurrent(m)).name)} · Attempt ${m.attempt+1}</div><div class="timer-display" id="mindTimerDisplay">${remainingDeadline(m.deadline)}s</div><div class="center small" id="mindAttemptDisplay">Think: ${remainingDeadline(m.attemptDeadline)}s</div><div class="actions"><button class="btn secondary" onclick="mindNoMatch()">No match — next tribe</button><button class="btn primary" onclick="mindMatch()">Exact match!</button><button class="btn ghost" onclick="mindTimeout()">Round timeout</button></div>`:
+ m.phase==="done"?`<div class="notice">Winner determined.</div><button class="btn primary large" onclick="finishMindGame()">Lock result</button>`:
+ `<div class="notice warning">Sudden death timed out. Resolve tied leaders by highest-card draw.</div><div class="vote-grid">${m.tieIds.map(id=>`<button class="vote-btn" onclick="mindCardWinner('${id}')">${esc(tribe(id).name)}</button>`).join("")}</div>`}
+ <button class="btn ghost" onclick="setManualChallenge('manualMind')">Manual scoring fallback</button></div>`;
+}
+function startMindRound(){const m=mindState();if(m.phase!=="ready")return;if(!m.bank.length)m.bank=shuffled(MIND_STARTERS);m.words=m.bank.pop();m.turn=m.tie?0:m.round%m.order.length;if(!m.tie)m.round++;m.attempt=0;m.phase="playing";m.deadline=Date.now()+120000;m.attemptDeadline=Date.now()+5000;saveState();render();}
+function mindNoMatch(){const m=mindState();if(m.phase!=="playing")return;if(remainingDeadline(m.deadline)===0)return mindTimeout();m.turn++;m.attempt++;m.attemptDeadline=Date.now()+5000;m.words=["Use the","spoken words"];saveState();render();}
+function mindMatch(){const m=mindState();if(m.phase!=="playing")return;const id=mindCurrent(m);m.history.push({round:m.round,tie:m.tie,winnerId:id,attempts:m.attempt+1});if(m.tie){m.winner=id;m.phase="done";}else{m.scores[id]=(m.scores[id]||0)+1;endMindRegular(m);}saveState();render();}
+function endMindRegular(m){const top=mindLeaders(m);if(top.length===1&&((m.scores[top[0]]||0)>=2||m.round>=3)){m.winner=top[0];m.phase="done";}else if(m.round>=3){m.tie=true;m.tieIds=shuffled(top);m.phase="ready";}else m.phase="ready";}
+function mindTimeout(){const m=mindState();if(m.phase!=="playing")return;m.history.push({round:m.round,tie:m.tie,winnerId:null,attempts:m.attempt});if(m.tie)m.phase="card";else endMindRegular(m);saveState();render();}
+function mindCardWinner(id){const m=mindState();if(m.phase!=="card"||!m.tieIds.includes(id))return;m.winner=id;m.phase="done";saveState();render();}
+function finishMindGame(){const m=mindState();if(m.phase!=="done"||!m.winner)return;const rows=tribeScoreRows(m.scores);rows.forEach(r=>r.rankValue=r.total+(r.id===m.winner?0.5:0));lockModernRanking(rows,modernCouncilCount(),false,true);}
+
+// Shuffle: every tribe member shoots exactly once before scores are entered.
+function shuffleState(){return modernDraft().shuffle||=( {order:shuffled(state.game.tribes.map(t=>t.id)),round:0,shot:0} );}
+function renderShuffleGame(){
+ const d=modernDraft(),m=shuffleState(),p=m.order[(m.round+m.shot)%2];
+ const totals=state.game.tribes.map(t=>({id:t.id,name:t.name,total:(scoreDraft()[t.id]||[]).slice(0,m.round).reduce((s,n)=>s+Number(n),0)}));
+ if(m.round===2)return `<div class="card"><h3>Two rounds complete</h3>${scoreBoard(totals)}<button class="btn primary large" onclick="lockModernScores()">Calculate Results</button><button class="btn ghost" onclick="setManualChallenge('manualShuffle')">Correct totals</button></div>`;
+ return `<div class="card"><h3>Round ${m.round+1} of 2</h3>${scoreBoard(totals)}${m.shot<12?`<div class="notice"><strong>${esc(tribe(p).name)} shoots</strong> · shot ${Math.floor(m.shot/2)+1} of 6 · ${12-m.shot} total shots remaining</div><button class="btn primary large" onclick="shuffleShot()">Shot completed</button><button class="btn ghost" onclick="undoShuffleShot()">Undo last shot counter</button>`:`<p>Enter final resting-position scores, then clear the table.</p><div class="score-grid">${state.game.tribes.map(t=>`<label>${esc(t.name)}<input type="number" min="0" max="30" value="${esc(scoreDraft()[t.id]?.[m.round]??"")}" oninput="setModernScore('${t.id}',${m.round},this.value)"></label>`).join("")}</div><button class="btn primary large" onclick="scoreShuffleRound()">Lock round scores</button>`}<button class="btn ghost" onclick="setManualChallenge('manualShuffle')">Manual scoring fallback</button></div>`;
+}
+function shuffleShot(){const m=shuffleState();if(m.round<2&&m.shot<12){m.shot++;saveState();render();}}
+function undoShuffleShot(){const m=shuffleState();if(m.shot>0&&m.round<2){m.shot--;saveState();render();}}
+function scoreShuffleRound(){const m=shuffleState();if(m.round>=2||m.shot!==12)return;if(state.game.tribes.some(t=>{const x=scoreDraft()[t.id]?.[m.round];return String(x??"").trim()===""||!Number.isInteger(Number(x))||Number(x)<0||Number(x)>30;}))return alert("Enter both scores from 0 to 30.");m.round++;m.shot=0;saveState();render();}
+
+// Minority Rules: private station, separate from the anonymous council ballot.
+let minoritySelection=null;
+function minorityState(){const d=modernDraft();return d.minorityControl||=( {round:0,phase:"ready",order:[],revealed:0,deadline:null} );}
+function minorityTotals(){const m=minorityState(),ps=modernActive(),ids=ps.map(p=>p.id);return ps.map(p=>({id:p.id,name:p.name,total:minorityDraft().slice(0,m.revealed).reduce((sum,r)=>sum+(scoreMinority(r,ids)?.points[p.id]||0),0)})).sort((a,b)=>b.total-a.total);}
+function renderMinority(){
+ const d=modernDraft(),m=minorityState();if(d.locked)return renderModernRanking(d.locked,d.tiedChoice||[]);
+ const ps=modernActive(),choices=minorityDraft()[m.round],r=m.revealed>m.round?scoreMinority(choices,ps.map(p=>p.id)):null;
+ return `<div class="card"><h3>Round ${m.round+1} of 5</h3>${m.phase==="ready"?`<p>Players approach the private tablet one at a time. No communication while selections are in progress.</p><button class="btn primary large" onclick="beginMinorityRound()">Begin private selections</button>`:
+ m.phase==="picking"?`<div class="notice">${Object.keys(choices).length} / ${ps.length} submitted</div><button class="btn primary" onclick="resumeMinorityPick()">Resume private station</button>`:
+ m.phase==="locked"?`<div class="notice">All selections locked. No results displayed yet.</div><button class="btn primary large" onclick="revealMinorityRound()">Reveal groups &amp; scores</button>`:
+ `<div class="statgrid">${["A","B","C"].map(c=>`<div class="stat"><strong>${c} • ${r.counts[c]}</strong>${ps.filter(p=>choices[p.id]===c).map(p=>`<div>${esc(p.name)}${r.winning===c?" +1":""}</div>`).join("")}</div>`).join("")}</div><div class="notice">${r.winning?"Group "+r.winning+" scores":"Smallest groups tied — no points"}</div>
+ ${m.round===4?`<button class="btn primary large" onclick="lockMinorityRanking()">Calculate final standings</button>`:`<div class="timer-display" id="minorityTimerDisplay">${remainingDeadline(m.deadline)}s</div><p>Open negotiation; agreements are not binding.</p><button class="btn primary large" onclick="nextMinorityRound()">Next round</button>`}`}
+ <h3>Scores after revealed rounds</h3>${minorityTotals().map(t=>`<div class="player"><span>${esc(t.name)}</span><strong>${t.total}</strong></div>`).join("")}</div>`;
+}
+function beginMinorityRound(){if(!modernGuard()||modernFlow().stage!==8)return;const m=minorityState();if(m.phase!=="ready")return;m.order=shuffled(modernActive().map(p=>p.id));m.phase="picking";minoritySelection=null;state.screen="minorityPick";saveState();render();}
+function resumeMinorityPick(){if(minorityState().phase!=="picking")return;minoritySelection=null;state.screen="minorityPick";saveState();render();}
+function renderMinorityPick(){
+ const m=minorityState();if(m.phase!=="picking"){state.screen="flow";saveState();return render();}
+ const choices=minorityDraft()[m.round],id=m.order.find(id=>!choices[id]);if(!id){m.phase="locked";state.screen="flow";saveState();return render();}
+ app.innerHTML=`<div class="handoff"><div class="card"><div class="kicker">Private selection · Round ${m.round+1}</div><h2>${esc(player(id).name)}</h2><p>Choose A, B or C, then confirm. Keep your selection private.</p><div class="choice-grid">${["A","B","C"].map(c=>`<button class="vote-btn ${minoritySelection===c?"selected":""}" onclick="chooseMinority('${c}')">${c}</button>`).join("")}</div><button class="btn primary large" ${minoritySelection?"":"disabled"} onclick="confirmMinorityChoice()">Confirm selection</button><p class="small">${Object.keys(choices).length} / ${m.order.length} submitted</p><button class="btn ghost" onclick="exitMinorityStation()">Host controls (PIN)</button></div></div>`;
+}
+function chooseMinority(c){if(state.screen!=="minorityPick"||!["A","B","C"].includes(c))return;minoritySelection=c;render();}
+function confirmMinorityChoice(){
+ const m=minorityState();if(state.screen!=="minorityPick"||m.phase!=="picking"||!["A","B","C"].includes(minoritySelection))return;
+ const choices=minorityDraft()[m.round],id=m.order.find(id=>!choices[id]);if(!id)return;
+ choices[id]=minoritySelection;minoritySelection=null;if(Object.keys(choices).length===m.order.length)m.phase="locked";saveState();render();
+}
+function exitMinorityStation(){if(prompt("Host PIN:")!==state.game.hostPin)return;minoritySelection=null;state.screen="flow";saveState();render();}
+function revealMinorityRound(){const m=minorityState();if(m.phase!=="locked"||!scoreMinority(minorityDraft()[m.round],modernActive().map(p=>p.id)))return;if(prompt("Host PIN to reveal:")!==state.game.hostPin)return;m.revealed=m.round+1;m.phase="revealed";m.deadline=m.round<4?Date.now()+20000:null;saveState();render();}
+function nextMinorityRound(){const m=minorityState();if(m.phase!=="revealed"||m.round>=4)return;m.round++;m.phase="ready";m.order=[];m.deadline=null;saveState();render();}
+
+// Against the Clock: lock all ten initial readings before announcing the twist.
+function clockState(){return modernDraft().clockControl||=( {locked:false,twist:false,index:0,pairDraft:{}} );}
+function chooseClockPartner(i,j,id){const c=clockState();if(clockPairs().length||c.locked)return;c.pairDraft[i+"-"+j]=id;saveState();}
+function lockClockPairs(){
+ if(!modernGuard()||modernFlow().stage!==9||clockPairs().length)return;const c=clockState(),ids=Array.from({length:10},(_,i)=>c.pairDraft[Math.floor(i/2)+"-"+(i%2)]);
+ if(new Set(ids).size!==10||ids.some(id=>!modernActive().some(p=>p.id===id)))return alert("Select all ten players exactly once.");
+ modernDraft().pairs=Array.from({length:5},(_,i)=>({ids:ids.slice(i*2,i*2+2),times:["",""],rematches:[],revealed:false}));saveState();render();
+}
+function clockResultLine(p){return p.ids.map((id,j)=>esc(player(id).name)+": "+Number(p.times[j]).toFixed(2)+"s (off "+(Math.abs(Math.round(Number(p.times[j])*100)-1000)/100).toFixed(2)+"s)").join(" · ");}
+function renderClockDuels(){
+ const c=clockState(),pairs=clockPairs(),ps=modernActive().sort(byName);
+ if(!pairs.length)return `<div class="card"><h3>Record the five self-selected pairs</h3><p>Ask everyone to choose a partner. Do not explain the twist yet.</p>${Array.from({length:5},(_,i)=>`<div class="setup-tribe"><h3>Pair ${i+1}</h3><div class="score-grid">${[0,1].map(j=>`<label>Player ${j+1}<select onchange="chooseClockPartner(${i},${j},this.value)">${selectOptions(ps,c.pairDraft[i+"-"+j]||"","Choose…")}</select></label>`).join("")}</div></div>`).join("")}<button class="btn primary large" onclick="lockClockPairs()">Lock pairings</button><button class="btn ghost" onclick="makeClockPairs()">Random fallback</button></div>`;
+ if(!c.locked)return `<div class="card"><h3>Record all ten times privately</h3><p>Do not reveal any times or rankings before every pair finishes.</p>${pairs.map((p,i)=>`<div class="setup-tribe"><h3>Pair ${i+1}</h3><div class="score-grid">${p.ids.map((id,j)=>`<label class="score-field">${esc(player(id).name)}<input type="number" min="0" max="300" step=".01" inputmode="decimal" value="${esc(p.times[j])}" oninput="setClockTime(${i},${j},this.value)"></label>`).join("")}</div></div>`).join("")}<button class="btn primary large" onclick="lockClockReadings()">Lock all readings</button><button class="btn ghost" onclick="resetClockPairs()">Correct pairings (clears readings)</button></div>`;
+ if(!c.twist)return `<div class="card"><h3>All ten times locked</h3><p>Now tell everyone: your partner is your opponent. Only one of each pair advances.</p><button class="btn primary large" onclick="announceClockTwist()">Reveal the Twist</button><button class="btn ghost" onclick="unlockClockReadings()">Correct private readings</button></div>`;
+ if(c.index===5)return `<div class="card"><h3>All matchups revealed</h3>${pairs.map(p=>`<div class="player"><span>${esc(player(p.winnerId).name)} advances<br><small>${clockResultLine(p)}</small></span><span class="badge out">${esc(player(p.loserId).name)} out</span></div>`).join("")}<button class="btn danger large" onclick="finishClockDuels()">Confirm Five Eliminations</button></div>`;
+ const p=pairs[c.index],result=clockResult(p);
+ return `<div class="card"><h3>Match ${c.index+1} of 5</h3><h2>${p.ids.map(id=>esc(player(id).name)).join(" vs. ")}</h2>${p.rematchPending?`<div class="notice">Exact tie: replay only this pair.</div><div class="score-grid">${p.ids.map((id,j)=>`<label>${esc(player(id).name)}<input type="number" min="0" max="300" step=".01" value="${esc(p.times[j])}" oninput="setClockTime(${c.index},${j},this.value)"></label>`).join("")}</div>`:""}<button class="btn primary large" onclick="scoreClockPair(${c.index})">${p.rematchPending?"Reveal rematch result":"Reveal matchup result"}</button>${c.index>0?`<div class="notice">Last result: <strong>${esc(player(pairs[c.index-1].winnerId).name)} advances.</strong><br>${clockResultLine(pairs[c.index-1])}</div>`:""}</div>`;
+}
+function setClockTime(i,j,value){const p=clockPairs()[i],c=clockState();if(!p||p.winnerId||![0,1].includes(j)||c.locked&&!(c.twist&&c.index===i&&p.rematchPending))return;p.times[j]=value;saveState();}
+function resetClockPairs(){if(clockState().locked||!confirm("Clear pairings and readings?"))return;delete modernDraft().pairs;saveState();render();}
+function lockClockReadings(){const c=clockState();if(c.locked||clockPairs().length!==5||clockPairs().some(p=>!clockResult(p)))return alert("Enter all ten valid readings to hundredths of a second.");c.locked=true;saveState();render();}
+function unlockClockReadings(){const c=clockState();if(c.twist||prompt("Host PIN:")!==state.game.hostPin)return;c.locked=false;saveState();render();}
+function announceClockTwist(){const c=clockState();if(!c.locked||c.twist)return;c.twist=true;saveState();render();}
+function scoreClockPair(i){
+ if(!modernGuard()||modernFlow().stage!==9)return;const c=clockState(),p=clockPairs()[i];if(!c.locked||!c.twist||i!==c.index||!p||p.winnerId)return;
+ const result=clockResult(p);if(!result)return alert("Enter both readings to hundredths of a second.");
+ if(result.tie){p.rematches.push(result.times);p.times=["",""];p.rematchPending=true;alert("Exact tie — replay this pair.");}
+ else{p.winnerId=result.winnerId;p.loserId=p.ids.find(id=>id!==p.winnerId);p.revealed=true;p.rematchPending=false;c.index++;}
+ saveState();render();
+}
+
+// Simple endurance, as agreed pending any future progressive difficulty.
+function renderPingWinner(){
+ const d=modernDraft(),out=d.pingOut||[],remaining=modernActive().filter(p=>!out.includes(p.id));
+ return `<div class="card"><h3>${remaining.length} still balancing</h3>${modernActive().map(p=>`<div class="player"><span>${esc(p.name)}</span><button class="btn ${out.includes(p.id)?"ghost":"secondary"}" onclick="togglePingOut('${p.id}')">${out.includes(p.id)?"Out · Undo":"Mark out"}</button></div>`).join("")}${remaining.length===1?`<div class="notice"><strong>${esc(remaining[0].name)} wins immunity</strong></div><button class="btn primary large" onclick="finishModernPing('${remaining[0].id}')">Confirm Immunity Winner</button>`:""}</div>`;
+}
+function togglePingOut(id){const d=modernDraft(),out=d.pingOut||=[];if(!modernActive().some(p=>p.id===id))return;if(out.includes(id))d.pingOut=out.filter(x=>x!==id);else if(out.length<modernActive().length-1)out.push(id);saveState();render();}
+function finishModernPing(chosen){
+ if(!modernGuard()||modernFlow().stage!==10)return;const id=chosen||document.getElementById("modernPing")?.value;
+ if(!modernActive().some(p=>p.id===id))return alert("Choose the immunity winner.");
+ modernFlow().pingWinnerId=id;modernCommitRecord({winnerId:id});queueModernCouncils(["MERGED"],id);
+}
+function pitchState(){return modernDraft().pitch||=( {order:shuffled(finalists().map(p=>p.id)),index:0,deadline:null} );}
+function renderModernJury(){
+ const p=pitchState(),done=p.index>=p.order.length;return `<div class="card"><h3>Finalist pitches</h3>${p.order.map((id,i)=>`<div class="player"><span>${i+1}. ${esc(player(id).name)}</span><span>${i<p.index?"Complete":i===p.index?"Next":"Waiting"}</span></div>`).join("")}
+ ${done?`<button class="btn primary large" onclick="beginFinalCouncil()">Begin Final Tribal Council — ${jurors().length} jurors</button>`:`<div class="timer-display" id="pitchTimerDisplay">${p.deadline?remainingDeadline(p.deadline):60}s</div><button class="btn primary large" onclick="${p.deadline?"nextPitch()":"startPitch()"}">${p.deadline?"Finish pitch":"Start 60-second pitch"}</button>`}</div>`;
+}
+function startPitch(){const p=pitchState();if(p.index<p.order.length&&!p.deadline){p.deadline=Date.now()+60000;saveState();render();}}
+function nextPitch(){const p=pitchState();if(p.index<p.order.length&&p.deadline){p.index++;p.deadline=null;saveState();render();}}
+function updateDedicatedTimers(){
+ const f=modernFlow();if(!f||f.schema!==5)return;const d=f.draft||{};
+ for(const [id,deadline] of [["hiddenTimerDisplay",d.hiddenGame?.deadline],["mindTimerDisplay",d.mind?.deadline],["mindAttemptDisplay",d.mind?.attemptDeadline],["minorityTimerDisplay",d.minorityControl?.deadline],["pitchTimerDisplay",d.pitch?.deadline]]){
+  const e=document.getElementById(id);if(e&&deadline){const n=remainingDeadline(deadline);e.textContent=(id==="mindAttemptDisplay"?"Think: ":"")+n+"s";e.classList?.toggle("last-seconds",n<=5);}
+ }
+}
+if(typeof setInterval==="function")setInterval(updateDedicatedTimers,250);
+
+// Optional same-origin LAN spectator. GitHub hosting works without this.
+// Only these explicitly constructed public fields are sent; never serialize state.
+function publicSnapshot(){
+ const g=state.game;
+ if(!g)return {title:"Tribal Vote",message:"Waiting for the host to start"};
+ const f=g.modernFlow,d=f?.draft||{},stage=f?.stage,title=g.winnerId?"Winner":f?.schema===5?modernGame().name:g.name;
+ const name=id=>player(id)?.name||"";
+ const team=id=>tribe(id)?.name||"";
+ const p={title,phase:g.phase,active:activePlayers().length,jury:jurors().length,roster:g.phase==="PREMERGE"?g.tribes.map(t=>({name:t.name,members:tribeActivePlayers(t.id).map(x=>x.name)})):[{name:g.phase==="FINAL"?"Finalists":g.mergedTribeName,members:activePlayers().map(x=>x.name)}],message:"",timer:null,scores:[],detail:[],tiles:[]};
+ const timer=(deadline,remaining)=>({deadline:deadline||null,remaining:Math.max(0,Number(remaining)||0)});
+ const addScores=rows=>p.scores=rows.map(r=>({name:r.name,score:r.total}));
+ if(g.winnerId){p.message=name(g.winnerId)+" wins!";return p;}
+ const c=state.current;
+ if(c){
+  p.title=c.mode==="final"?"Final Tribal Council":"Tribal Council";
+  p.message=c.tribeName;
+  if(c.stage==="reveal"){
+   p.message=c.revealIndex?"Vote "+c.revealIndex+" of "+c.revealOrder.length:"The votes are in.";
+   if(c.revealIndex){const id=c.revealOrder[c.revealIndex-1];p.hero=name(id);if(roundImmunityIds(c).includes(id))p.detail=["Does not count — immunity"];}
+   p.scores=Object.entries(c.revealCounts||{}).map(([id,n])=>({name:name(id),score:n}));
+  }else if(c.stage==="voting"){p.message="Private voting in progress";p.detail=[String(isRevote(c)?c.revote.voterIndex:c.voterIndex)+" / "+roundVoterIds(c).length+" submitted"];}
+  else p.detail=["Follow the host’s instructions."];
+  return p;
+ }
+ if(!f||f.schema!==5)return p;
+ if(f.pending){p.title="Tribal Council";p.message="Next: "+(f.pending.tribeIds[f.pending.completed.length]==="MERGED"?g.mergedTribeName:team(f.pending.tribeIds[f.pending.completed.length]));p.detail=f.pending.immuneId?[name(f.pending.immuneId)+" has immunity"]:[];if(d.locked)addScores(d.locked.rows);return p;}
+ if(tribeTransitionStatus()){p.message=tribeTransitionStatus()==="merge"?"Time to merge!":"Tribes will be reassigned";return p;}
+ p.message=MODERN_GAMES[stage]?.rules||"";
+ if(d.timer&&[0,1,2,4,6,9,10].includes(stage))p.timer=timer(d.timer.deadline,d.timer.remaining);
+ if(stage===0&&d.bf?.reveal){
+  const b=d.bf,r=b.reveal;p.message=r.ready?"Territory reveal":"Allocations locked — place chips under cups";addScores(r.rows.map(x=>({id:x.id,name:x.name,total:r.scores[x.id]})));
+  if(r.ready){p.tiles=bfVisibleTiles(b).map(t=>({label:"Territory "+(t.i+1),text:t.done?t.owner?team(t.owner):"Neutral":t.active?"Revealing":"Unrevealed",lines:t.cups.map(id=>team(id)+": "+r.rows.find(x=>x.id===id).values[t.i])}));if(r.index<b.n)p.hero=team(bfCupOrder(r,r.order[r.index])[r.cups])+" — territory "+(r.order[r.index]+1);}
+ }else if(stage===3&&d.hiddenGame?.ready){const h=d.hiddenGame;p.message=team(hiddenActive(h))+" · "+(16-Object.keys(h.matches).length)+" points remaining";p.detail=[h.message];addScores(tribeScoreRows(hiddenScores(h)));p.tiles=Array.from({length:16},(_,i)=>({label:String(i+1),text:h.matches[i]?.card||h.placements[i]||"?",lines:h.matches[i]?[team(h.matches[i].tribeId)]:[]}));if(h.deadline)p.timer=timer(h.deadline,0);}
+ else if(stage===4){const i=d.thinkRound||0;p.hero=THINK_CATEGORIES[i]||"Five rounds complete";addScores(g.tribes.map(t=>({id:t.id,name:t.name,total:(d.scores?.[t.id]||[]).slice(0,i).reduce((a,b)=>a+Number(b),0)})));}
+ else if(stage===5&&d.mind){const m=d.mind;addScores(tribeScoreRows(m.scores));p.message=(m.tie?"Sudden death":"Round "+Math.min(3,m.round||1));if(m.phase==="playing"){p.hero=team(mindCurrent(m));p.detail=m.attempt===0?m.words:[];p.timer=timer(m.deadline,0);}}
+ else if(stage===7&&d.shuffle){const m=d.shuffle;p.message="Round "+Math.min(m.round+1,2)+" of 2";if(m.round<2&&m.shot<12)p.hero=team(m.order[(m.round+m.shot)%2])+" shoots";p.detail=[m.round===2?"Rounds completed":12-m.shot+" shots remaining"];addScores(g.tribes.map(t=>({name:t.name,total:(d.scores?.[t.id]||[]).slice(0,m.round).reduce((a,b)=>a+Number(b),0)})));}
+ else if(stage===8&&d.minorityControl){const m=d.minorityControl,ps=modernActive(),choices=d.minority?.[m.round]||{};p.message="Round "+(m.round+1)+" of 5";addScores(minorityTotals());if(m.phase==="picking"||m.phase==="locked"){p.hero=Object.keys(choices).length+" / "+ps.length+" submitted";}else if(m.phase==="revealed"){const r=scoreMinority(choices,ps.map(x=>x.id));p.tiles=["A","B","C"].map(c=>({label:c,text:String(r.counts[c])+" players",lines:ps.filter(x=>choices[x.id]===c).map(x=>x.name+(r.winning===c?" +1":""))}));p.hero=r.winning?"Group "+r.winning+" scores":"No points — tie";if(m.deadline)p.timer=timer(m.deadline,0);}}
+ else if(stage===9){const ctrl=d.clockControl;p.message="Choose a partner. Stop your concealed stopwatch at exactly 10 seconds.";if(d.pairs)p.tiles=d.pairs.map((x,i)=>({label:"Pair "+(i+1),text:x.ids.map(name).join(" & "),lines:ctrl?.twist&&x.revealed?[x.times.map((t,j)=>name(x.ids[j])+": "+Number(t).toFixed(2)+"s (off "+(Math.abs(Math.round(Number(t)*100)-1000)/100).toFixed(2)+"s)").join(" • "),name(x.winnerId)+" advances"]:[]}));if(ctrl?.twist)p.message="Your partner is your opponent. Only one advances from each pair.";}
+ else if(stage===10&&d.pingOut){p.hero=modernActive().filter(x=>!d.pingOut.includes(x.id)).length+" still balancing";p.detail=modernActive().filter(x=>!d.pingOut.includes(x.id)).map(x=>x.name);}
+ else if(stage===11&&d.duelIds){p.hero=d.duelIds.map(name).join(" vs. ");p.detail=["Safe: "+modernActive().filter(x=>!d.duelIds.includes(x.id)).map(x=>x.name).join(", ")];}
+ else if(stage===12&&d.pitch){const q=d.pitch;p.hero=q.index<q.order.length?name(q.order[q.index])+" — finalist pitch":"Pitches complete";if(q.deadline)p.timer=timer(q.deadline,0);}
+ if(d.locked&&stage!==9){addScores(d.locked.rows);if(!d.locked.slots||(d.tiedChoice||[]).length===d.locked.slots)p.detail=[(d.locked.selectWinner?"Winner: ":"Council: ")+[...d.locked.fixed,...(d.tiedChoice||[])].map(id=>stage<8?team(id):name(id)).join(", ")];}
+ return p;
+}
+let spectatorToken=null,spectatorBusy=false,spectatorPending=false;
+if(typeof location!=="undefined"&&typeof sessionStorage!=="undefined"){
+ try{let t=new URL(location.href).searchParams.get("host");if(t){sessionStorage.setItem("tribalSpectatorToken",t);history.replaceState(null,"",location.pathname);}spectatorToken=sessionStorage.getItem("tribalSpectatorToken");}catch{}
+}
+function queuePublicUpdate(){
+ if(!spectatorToken||typeof fetch!=="function")return;
+ spectatorPending=true;if(spectatorBusy)return;spectatorBusy=true;
+ Promise.resolve().then(async()=>{try{while(spectatorPending){spectatorPending=false;const r=await fetch("./api/public",{method:"POST",headers:{"Content-Type":"application/json","X-Host-Token":spectatorToken},body:JSON.stringify(publicSnapshot()),cache:"no-store"});if(!r.ok)break;}}catch{}finally{spectatorBusy=false;}});
+}
+if(typeof setInterval==="function")setInterval(queuePublicUpdate,3000);
 render();
+queuePublicUpdate();

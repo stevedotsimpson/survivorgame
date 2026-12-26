@@ -5,7 +5,7 @@
   "display": "standalone",
   "background_color": "#10150e",
   "theme_color": "#1b2417",
-  "description": "Offline single-device voting for a Survivor-style party.",
+  "description": "Offline guided 16\u201323 player challenge hosting, tribal voting and jury; optional separate LAN spectator display.",
   "icons": [
     {
       "src": "icon-192.png",

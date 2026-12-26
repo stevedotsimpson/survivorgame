@@ -1,5 +1,5 @@
 
-const CACHE = "tribal-vote-v3.3";
+const CACHE = "tribal-vote-v5.0";
 const ASSETS = [
   "./",
   "./index.html",
@@ -7,7 +7,10 @@ const ASSETS = [
   "./app.js",
   "./manifest.json",
   "./icon-192.png",
-  "./icon-512.png"
+  "./icon-512.png",
+  "./spectator.html",
+  "./spectator.css",
+  "./spectator.js"
 ];
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS)));
@@ -20,6 +23,7 @@ self.addEventListener("activate", event => {
   self.clients.claim();
 });
 self.addEventListener("fetch", event => {
+  if(event.request.method!=="GET" || new URL(event.request.url).pathname.endsWith("/api/public"))return;
   event.respondWith(
     caches.match(event.request).then(cached => cached || fetch(event.request).then(response => {
       const copy = response.clone();
