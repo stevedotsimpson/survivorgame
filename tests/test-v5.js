@@ -10,7 +10,7 @@ function council(){run('startModernCouncil()');assert.equal(data().screen,"counc
 function resolveRank(){let l=data().game.modernFlow.draft.locked;assert(l,"missing locked ranking");l.tied.slice(0,l.slots).forEach(id=>run(`toggleModernTie('${id}')`));run("commitModernRanking()");}
 function pendingCouncils(){const p=data().game.modernFlow.pending;if(!p)return;for(let i=0;i<p.tribeIds.length;i++){council();if(i<p.tribeIds.length-1)assert.equal(run("tribeTransitionStatus()"),null);}}
 function score(stage){if(stage===0)run("startBattlefrontFromLobby()");const cfg=JSON.parse(run("JSON.stringify(modernScoreConfig())"));for(const [i,r] of cfg.rows.entries())for(let j=0;j<cfg.cols.length;j++){const v=stage===1?i+1:stage===6?j===0?i+5:0:i+1;run(`setModernScore('${r.id}',${j},'${v}')`);}run("lockModernScores()");resolveRank();}
-const tables={16:[16,16,16,16,15,14,13,12,11],17:[17,17,17,16,15,14,13,12,11],18:[18,18,17,16,15,14,13,12,11],19:[19,19,18,17,15,14,13,12,11],20:[20,20,19,18,16,14,13,12,11],21:[21,21,20,18,16,14,13,12,11],22:[22,22,20,18,16,14,13,12,11],23:[23,23,21,19,17,15,13,12,11]};
+const tables={16:[16,16,15,15,14,13,13,12,11],17:[17,17,16,16,15,14,13,12,11],18:[18,18,17,16,15,14,13,12,11],19:[19,19,18,17,15,14,13,12,11],20:[20,20,19,18,16,14,13,12,11],21:[21,21,20,18,16,14,13,12,11],22:[22,22,20,18,16,14,13,12,11],23:[23,23,21,19,17,15,13,12,11]};
 for(let n=16;n<=23;n++){
  seed(n);
  for(let stage=0;stage<8;stage++){transition();check(stage,tables[n][stage]);if(stage===7)eq(run("activeTribeSizes().map(x=>x.count)"),[6,6]);score(stage);pendingCouncils();assert.equal(run("activePlayers().length"),tables[n][stage+1]);}
@@ -32,7 +32,7 @@ for(let n=16;n<=23;n++){
  assert.equal(data().game.modernFlow.records.length,12);console.log("PASS full",n,"player event, jury",n-3);
 }
 // Live controllers, actual hidden key, score integrity.
-seed(16);run("startBattlefrontFromLobby()");
+seed(16);run("delete modernFlow().scheduleVersion;saveState();render();startBattlefrontFromLobby()");
 const allocs={t0:[8,0,6,2,7,1,6],t1:[3,7,6,5,2,6,1],t2:[5,3,3,8,4,0,7]};
 for(const [id,arr] of Object.entries(allocs))arr.forEach((v,i)=>run(`setBattlefrontAllocation('${id}',${i},'${v}')`));
 run("lockBattlefrontAllocations();beginBattlefrontReveal()");assert(!run("JSON.stringify(publicSnapshot())").includes('"lines":["Tribe'));
@@ -105,7 +105,7 @@ assert(run("idolsAllowed({...state.current,voteRound:'INITIAL',targetIds:['p0','
 run("player('p3').status='ELIMINATED'");assert(!run("idolsAllowed({...state.current,voteRound:'INITIAL'})"));
 
 // Hidden Match counts exactly one submitted pair, no tentative card exposed.
-seed(16);score(0);score(1);score(2);run("generateHiddenKey();beginHiddenGame()");
+seed(16);score(0);score(1);pendingCouncils();transition();score(2);run("generateHiddenKey();beginHiddenGame()");
 assert.equal(run("publicSnapshot().layout"),"hidden");assert.equal(run("publicSnapshot().tiles.length"),16);
 assert(run("publicSnapshot().tiles.every(x=>x.text==='?')"));assert(run("hiddenState().gameDeadline-Date.now()<=900000"));
 const hk=JSON.parse(run("JSON.stringify(modernDraft().hiddenKey)")),ht=run("hiddenActive()");
@@ -154,7 +154,7 @@ run("loadEagleKey({target:{files:[{type:'image/png',size:68}]}})");
 assert.equal(run("eagleKey()"),fixture);
 assert(!run("JSON.stringify(publicSnapshot())").includes("data:image"));
 run("toggleEagleReveal()");assert(!run("modernDraft().eagleReveal"));
-score(0);score(1);score(2);
+score(0);score(1);pendingCouncils();transition();score(2);
 for(let stage=3;stage<=5;stage++){transition();score(stage);pendingCouncils();}
 transition();check(6,13);
 assert.equal(run("eagleKey()"),fixture);
@@ -201,13 +201,13 @@ for(let n=16;n<=23;n++){
  seed(n);run("startBattlefrontFromLobby()");
  for(let stage=0;stage<8;stage++){
   transition();check(stage,tables[n][stage]);
-  if(stage<=2&&run("modernCouncilCount()")===0){
+  if(run("isAdvantageStage()")){
    assert(app.innerHTML.includes("Skip Advantage Challenge"));
    const before=run("modernFlow().stage");
    pin="1111";run("skipAdvantageChallenge()");assert.equal(run("modernFlow().stage"),before);
    pin="2468";run("skipAdvantageChallenge()");assert.equal(run("modernFlow().stage"),before+1);
    assert(run("modernFlow().records[modernFlow().records.length-1].skipped"));
-   assert.equal(run(`modernFlow()[['advantageTribeId','recallWinnerId','towerWinnerId'][${stage}]]`),null);
+   assert.equal(run(`modernFlow()[ADVANTAGES[${stage}].field]`),null);
   }else{
    assert(!app.innerHTML.includes("Skip Advantage Challenge"));
    run("skipAdvantageChallenge()");assert.equal(run("modernFlow().stage"),stage);score(stage);pendingCouncils();
@@ -216,4 +216,50 @@ for(let n=16;n<=23;n++){
  }
  transition();check(8,11);
 }
-console.log("PASS v5.2 Eagle Eye preload/preview privacy, confirmed reveal/hide/reload/correction, council clearing, no-image fallback, and PIN-protected advantage skips for all 16–23 start counts");
+console.log("PASS Eagle Eye preload/preview privacy, confirmed reveal/hide/reload/correction, council clearing, no-image fallback, and PIN-protected advantage skips for all 16–23 start counts");
+
+// v5.3: live Mind Meld (not just manual scores) awards the correct team
+// without a council; the next stage has the winner-specific 100s timer.
+function reachMind(n){
+ seed(n);
+ for(let stage=0;stage<5;stage++){
+  transition();check(stage,tables[n][stage]);score(stage);pendingCouncils();
+ }
+ transition();check(5,tables[n][5]);
+}
+reachMind(16);
+eq(run("activeTribeSizes().map(t=>t.count).sort()"),[6,7]);
+assert.equal(run("modernCouncilCount()"),0);
+assert(run("publicSnapshot().detail.includes('Advantage Challenge — no elimination')"));
+run("startMindRound();mindMatch();startMindRound();mindNoMatch();mindMatch()");
+assert.equal(run("mindState().phase"),"done");const mindWinner=run("mindState().winner");
+run("finishMindGame()");
+assert(run("modernDraft().locked.selectWinner"));resolveRank();check(6,13);
+assert.equal(run("modernFlow().mindWinnerId"),mindWinner);
+assert.equal(run("modernFlow().pending"),null);
+assert.equal(run("modernFlow().records.at(-1).advantage"),"10-second Eagle Eye head start");
+assert.equal(run("modernTimer().duration"),100);
+assert(run("publicSnapshot().detail[0].includes('Other tribe joins at 1:30')"));
+assert(run("publicSnapshot().message.includes('100 seconds for the head-start tribe')"));
+assert(app.innerHTML.includes('1:40 timer')&&app.innerHTML.includes('1:30'));
+run("setModernTimerDuration(90)");assert.equal(run("modernTimer().duration"),100);
+run("toggleModernTimer()");assert(run("modernTimer().deadline-Date.now()<=100000"));
+run("modernTimer().deadline=Date.now()+90000");assert.equal(run("timerSeconds(modernTimer())"),90);
+run("resetModernTimer();state=loadState();render()");assert.equal(run("modernTimer().duration"),100);
+score(6);pendingCouncils();transition();check(7,12);eq(run("activeTribeSizes().map(t=>t.count)"),[6,6]);
+
+// Optional skipping and a tied manual result have the correct consequences.
+reachMind(16);run("skipAdvantageChallenge()");check(6,13);
+assert.equal(run("modernFlow().mindWinnerId"),null);assert.equal(run("modernTimer().duration"),90);
+reachMind(16);run("setManualChallenge('manualMind');state.game.tribes.forEach(t=>setModernScore(t.id,0,'1'));lockModernScores()");
+assert(run("modernDraft().locked.selectWinner"));assert.equal(run("modernDraft().locked.slots"),1);resolveRank();
+assert.equal(run("modernTimer().duration"),100);
+reachMind(17);score(5);assert.equal(run("modernCouncilCount()"),1);pendingCouncils();transition();check(6,13);
+assert.equal(run("modernTimer().duration"),90);assert(!run("modernFlow().mindWinnerId"));
+
+// v5.2 saved schedules remain intact after a refresh. No accidental
+// schedule change after a completed round or after resuming a saved game.
+seed(16);run("delete modernFlow().scheduleVersion;scoreDraft();saveState();render()");score(0);score(1);score(2);
+assert.equal(run("activePlayers().length"),16);assert.equal(run("currentPartyPlan().consolidateAt"),14);
+run("state=loadState();render()");assert.equal(run("modernExpectedCount()"),16);
+console.log("PASS v5.3 revised advantage timing, 7–6 consolidation, real Mind Meld winner, manual tie, skip and 90s fallback, locked timer, TV instructions, legacy schedule");

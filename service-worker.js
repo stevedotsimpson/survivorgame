@@ -1,5 +1,5 @@
 
-const CACHE = "tribal-vote-v5.2";
+const CACHE = "tribal-vote-v5.3";
 const ASSETS = [
   "./",
   "./index.html",

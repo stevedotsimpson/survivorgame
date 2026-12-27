@@ -1,28 +1,35 @@
-# Tribal Vote v5.2 — final game-night update
+# Tribal Vote v5.3 — revised advantage schedule
 ## 16–23-player Survivor-style game night
 
 ### Recommended for your existing Beelink / Proxmox LAN setup
 
 Use the same Debian container and the same port (8765). No new services, packages, network or TV changes are needed.
 
-1. On the tablet, **Backup Game** first. Keep the previous version ZIP and backup. Start the actual event as a fresh v5.2 game so all award tracking is available from the opening challenge.
-2. Extract the ZIP on your PC. Upload its files at the root of the existing GitHub repository (replace files with the same names, including lan_server.py, app.js, styles.css, spectator.js, spectator.css, spectator.html, service-worker.js, README.md and tests). Do not upload the ZIP as a single file.
-3. In the existing Proxmox container console, stop the running server (Ctrl+C if it is running in the foreground), then:
-   
+1. On the tablet, **Backup Game** first. Keep the previous version ZIP and backup. Start the actual event as a fresh v5.3 game so all award tracking is available from the opening challenge.
+2. Extract the ZIP on your PC. Upload its files at the root of the existing GitHub repository. Only app.js, service-worker.js, README.md and tests/test-v5.js changed from v5.2; lan_server.py and spectator assets are identical. You may upload the entire extracted folder or just the changed files.
+3. If v5.2 is running, leave that server running. Open a separate shell in the same container, then:
+
        cd /opt/tribal-vote
        git pull --ff-only
-       python3 lan_server.py --port 8765
-   
-   If git reports local modifications or a conflict, stop rather than force-resetting your installation. Back up any local changes first. The relay generates a fresh host access token when restarted.
-4. Open the newly printed host tablet URL using the same container IP (previously 192.168.2.191) and port. Refresh the Samsung Frame browser at http://192.168.2.191:8765/spectator.html (use the actual IP if changed). Keep the host token private. Check that the host footer says Build v5.2. The TV will follow the host without manual refresh once it reconnects.
-5. Run a dummy-name rehearsal before the party. The old LAN browser game state is kept under the same origin; don't clear browser storage before backing it up. If an older host tab remains open, close it and open the new host URL to avoid competing public updates.
 
-v5.2 preserves the guided v5 stage schema and storage key. Existing game saves can open, but completed v5.0 councils did not capture vote-side statistics; those awards are omitted if the complete history is unavailable. Previously completed challenges may lack membership snapshots, so tribal award statistics are omitted rather than invented. If upgrading halfway through an Against the Clock rehearsal, previously entered readings are not used; choose winners manually. Fresh game recommended.
+   Do not start another Python server. If Git reports local modifications or a conflict, stop rather than force-resetting. If you are updating from a build older than v5.2 or changed the Python relay separately, stop and restart the Python process to load the required v5.2 relay. A restart generates a new host key.
+4. Refresh the tablet and Samsung Frame browser. If keeping the original v5.2 process running, the existing host access key and TV address stay unchanged. Verify the tablet footer says Build v5.3. Close any other host tabs to avoid competing public updates.
+5. Start a fresh game and run a dummy-name rehearsal before the party. The LAN browser state stays under the same origin. Existing v5.2 saves retain their previous challenge schedule, so an in-progress game will not unexpectedly change elimination counts; start a new game to use the revised schedule. Do not clear browser storage before backing it up.
+
+### What's new in v5.3
+
+- **16 players:** Battlefront, Tower of Power, and Mind Meld are advantage-only. Tribal Recall, Hidden Match, Think Different, Eagle Eye and Tribal Shuffle each eliminate one player. Consolidate from three tribes into two at 13 players, after Think Different and before Mind Meld.
+- **17 players:** Battlefront and Tower of Power are advantage-only. Tribal Recall now eliminates one. Consolidate at 14, after Think Different.
+- **18–23 players:** unchanged v5.2 schedule.
+- A Mind Meld advantage winner receives a 10-second head start in Eagle Eye. The timer is 1:40; the winning tribe starts first, the other begins at 1:30, and both stop at 0:00. If Mind Meld is skipped, Eagle Eye is the usual 90 seconds. The host and spectator include the start instructions.
+- A Tower advantage winner privately learns one card/position at the beginning of Hidden Match and can use that knowledge on any turn before another tribe matches the card. Normal placement rules still apply.
+- Host PIN can skip any advantage-only stage (including Mind Meld on a 16-player start), but never a scheduled elimination. All existing scoring, voting, jury, answer-key reveal, and spectator logic are retained.
+- The relay file is byte-for-byte identical to v5.2; a running v5.2 relay can serve the updated files immediately without a restart. All eight start counts and the live Mind Meld advantage, skip, tie, consolidated sizes, timer, and prior save compatibility have automated tests.
 
 ### What's new in v5.2
 
 - **Eagle Eye answer reveal:** load your separate annotated PNG/JPEG privately during the opening tribe lobby or at Eagle Eye (up to 1.2 MB). Do not upload the actual puzzle key to the GitHub repository. It is saved locally for this game and remains private during play and calculation. Collect both physical sheets, enter correct/incorrect scores, resolve any tie, and tap Confirm Result. Then tap **Reveal Answer Key on TV**; the spectator display fills the screen with the marked image. Tap Hide or Begin Next Tribal Council to remove the image. No answer image is sent before an explicit post-confirmation reveal. If you forget to load one beforehand, you can still upload it from the confirmed-results screen or use your printed copy.
-- **Optional advantage-game skips:** the host may PIN-confirm Skip Advantage Challenge only when a stage has zero scheduled eliminations (Battlefront for all groups; Recall for 16–17; Tower for 16). No winner or advantage is awarded, and the normal challenge order and elimination counts are preserved. Skips appear in the recap. Elimination challenges cannot be skipped.
+- **Optional advantage-game skips:** the host may PIN-confirm Skip Advantage Challenge only when a stage has zero scheduled eliminations (in fresh v5.3 games, Battlefront for all groups, Tower for 16–17, and Mind Meld for 16). No winner or advantage is awarded, and the normal challenge order and elimination counts are preserved. Skips appear in the recap. Elimination challenges cannot be skipped.
 - Updated TV relay accepts the explicitly revealed answer image only, publishes a small versioned image URL instead of embedding the image in each viewer poll, and discards the bytes when the reveal ends. The image route is uncached. The separate host and spectator pages, automatic public updates, and all existing council/game logic remain unchanged.
 
 ### Included v5.1 rehearsal improvements
@@ -41,7 +48,7 @@ v5.2 preserves the guided v5 stage schema and storage key. Existing game saves c
 ### Alternative: GitHub Pages (standalone)
 1. On the existing tablet, use **Backup Game** and save the JSON. Keep a copy of the v4.0 build.
 2. Extract this ZIP. Replace the contents of the existing GitHub Pages website with the extracted app files (index.html, app.js, styles.css, manifest.json, service-worker.js, both icons, spectator.html/css/js). README, tests and lan_server.py are optional for the GitHub upload; they are not needed for the standalone game. Do not put the main files inside an extra nested folder.
-3. Keep the same GitHub Pages URL. Open it while online, close/reopen the installed PWA, and verify **Build v5.2** at the bottom. If the older service worker persists, close all tabs/app windows, reopen online and verify again; do not clear storage before backing up.
+3. Keep the same GitHub Pages URL. Open it while online, close/reopen the installed PWA, and verify **Build v5.3** at the bottom. If the older service worker persists, close all tabs/app windows, reopen online and verify again; do not clear storage before backing up.
 4. Start a fresh game with three tribes, 16–23 uniquely named contestants and the host PIN. Choose Start Guided Show Run.
 5. The host tablet is the authority; normal play is local/offline after installation. No internet or server is required. Use the private stationary voting station. Back up regularly.
 
@@ -51,10 +58,10 @@ An in-progress pre-v5 guided game is deliberately not silently converted because
 | Challenge | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | Battlefront |16|17|18|19|20|21|22|23|
-| Tribal Recall |16|17|17|18|19|20|20|21|
-| Tower of Power |16|16|16|17|18|18|18|19|
-| Hidden Match |15|15|15|15|16|16|16|17|
-| Think Different |14|14|14|14|14|14|14|15|
+| Tribal Recall |15|16|17|18|19|20|20|21|
+| Tower of Power |15|16|16|17|18|18|18|19|
+| Hidden Match |14|15|15|15|16|16|16|17|
+| Think Different |13|14|14|14|14|14|14|15|
 | Mind Meld |13|13|13|13|13|13|13|13|
 | Eagle Eye |12|12|12|12|12|12|12|12|
 | Tribal Shuffle |11|11|11|11|11|11|11|11|
@@ -65,16 +72,16 @@ An in-progress pre-v5 guided game is deliberately not silently converted because
 | Final Stand |3|3|3|3|3|3|3|3|
 | Final Tribal Council |1|1|1|1|1|1|1|1|
 
-Battlefront never eliminates. For 16–17 starts, Recall is also advantage-only; winner gets 15 seconds' head start in Tower. For 16 starters, Tower winner sees one exact Hidden Match card/position privately, not a free point. All other cuts are as shown. Double tribal elimination = separate councils, one person from each losing tribe. No transition between separate councils. Imbalance of three triggers random reassignment; scheduled consolidation (14 for 16–22; 13 for 23) takes priority. Eagle Eye always occurs with two tribes and uses collaborative net score. After it the system forces 6–6 if needed; retain existing tribes if already equal. Merge at 11. All out players become jury.
+Battlefront never eliminates. For 16–17 starts, Tower is advantage-only; winner sees one exact Hidden Match card/position privately, not a free point. For 16 starters, Mind Meld is advantage-only and its winner starts Eagle Eye ten seconds earlier. All other cuts are as shown. Double tribal elimination = separate councils, one person from each losing tribe. No transition between separate councils. Imbalance of three triggers random reassignment; scheduled consolidation (13 for 16 and 23; 14 for 17–22) takes priority. Eagle Eye always occurs with two tribes and uses collaborative net score. After it the system forces 6–6 if needed; retain existing tribes if already equal. Merge at 11. All out players become jury.
 
 ### Updated controls
 - Battlefront: private inputs, validation, locked allocation, host-led sequential territory/cup reveal and graphical scores. The reveal uses a search across territory orders to delay mathematical certainty. Tied top tribes replay with ten chips over three territories. Manual scoring fallback available.
 - Recall: independent private layouts, ten-second debrief timer, finish ranks, Memory Advantage. No duplicate layouts.
-- Tower: two sets per tribe, fixed rotation/base lock, five minutes; 5:15 clock when Recall advantage active (other tribes join at 5:00).
+- Tower: two sets per tribe, fixed rotation/base lock, five minutes; on a legacy v5.2 save only, 5:15 clock when Recall advantage active (other tribes join at 5:00).
 - Hidden Match: private 4×4 key, card/square placement, validate 0/1/2 correct, choose correct card, auto points and turns, final card credited. Twenty-second host-controlled attempt countdown inside the 15-minute overall ceiling. If a physical placement was made before the deadline but data entry is late, host decides validity; **End turn / timeout** explicitly passes the turn. Undo last attempt requires PIN and physical correction.
 - Think Different: five categories with private authority-based answer keys, up to five answers; enter manual points per round, 45s countdown, car brands.
 - Mind Meld: one common spoken chain, 2 or 3 tribes, randomized starting pair bank, 3 rounds max, 2 min/round and 5s attempt clock, sudden death. If sudden death times out, use a card draw. Words after the starter are spoken, not typed.
-- Eagle Eye: 90s, team correct/incorrect score; observe raised hands for tiebreak; no finish-time entry. Optional private key image upload (PNG/JPEG up to 1.2 MB), or printed key. Confirm scores and then optionally reveal on TV. The printable picture pair and annotated key are separate files; do not upload them to GitHub.
+- Eagle Eye: 90s (1:40 if Mind Meld head start earned), team correct/incorrect score; observe raised hands for tiebreak; no finish-time entry. Optional private key image upload (PNG/JPEG up to 1.2 MB), or printed key. Confirm scores and then optionally reveal on TV. The printable picture pair and annotated key are separate files; do not upload them to GitHub.
 - Shuffle: exactly six shots per tribe per round, alternate tribes, reverse opener, manual totals, poker chips.
 - Minority Rules: private self-entry by player, one confirmed selection each, randomized order, locked counts only until host PIN reveal. 20-second discussion between rounds, five rounds, score automatically.
 - Stopwatch: choose partners; lock disjoint pairs before first play. Check physical times and select winner; eliminate each loser immediately. Rematch exact ties, eliminate five total.
