@@ -1,6 +1,6 @@
 
 const STORAGE_KEY = "tribalVoteGame_v1";
-const BUILD_VERSION = "v5.3";
+const BUILD_VERSION = "v5.4";
 const TRIBE_IMBALANCE_LIMIT = 3;
 
 let state = loadState() || {
@@ -191,8 +191,10 @@ function currentPartyPlan(g=state.game){
   if(!g) return null;
   const start=g.startingPlayerCount ?? g.players.length;
   const tribesAtStart=g.startingTribeCount ?? (g.tribes.length+(g.retiredTribes||[]).length);
-  if(tribesAtStart!==3 || !Number.isInteger(start) || start<16 || start>23) return null;
-  return {start,consolidateAt:start===23||(start===16&&g.modernFlow?.scheduleVersion===53)?13:14,mergeAt:11};
+  if(tribesAtStart!==3 || !Number.isInteger(start) || start<14 || start>23) return null;
+  const revised=g.modernFlow?.scheduleVersion>=53;
+  const consolidateAt=start===14?12:start===15||start===23||(start===16&&revised)?13:14;
+  return {start,consolidateAt,mergeAt:11};
 }
 function activeTribeSizes(g=state.game){
   return g.tribes.map(t=>({id:t.id,name:t.name,count:g.players.filter(p=>p.status==="ACTIVE" && p.tribeId===t.id).length}));
@@ -342,7 +344,7 @@ function renderDashboard(){
         <div class="stat"><span class="small">Tribal Councils</span><strong>${g.councils.filter(c=>c.mode==="elimination").length}</strong></div>
       </div>
       ${renderTribalRoundStatus(tribalRound,transition)}
-      ${g.modernFlow? `<div class="notice"><strong>Current challenge:</strong> ${esc(modernGame().name)}<br><span class="small">Guided 16–23 player show run</span></div>` : currentPartyPlan(g) ? (canEnableModern(g)?`<div class="notice"><strong>Your new 12-challenge show run is ready.</strong><br><button class="btn primary" onclick="enableModernFlow()">Enable Guided Show Run</button></div>`:`<div class="small">This existing game has manual results already. The manual council controls remain available; the guided show run can be enabled on a fresh game.</div>`) :
+      ${g.modernFlow? `<div class="notice"><strong>Current challenge:</strong> ${esc(modernGame().name)}<br><span class="small">Guided 14–23 player show run</span></div>` : currentPartyPlan(g) ? (canEnableModern(g)?`<div class="notice"><strong>Your attendance-based show run is ready.</strong><br><button class="btn primary" onclick="enableModernFlow()">Enable Guided Show Run</button></div>`:`<div class="small">This existing game has manual results already. The manual council controls remain available; the guided show run can be enabled on a fresh game.</div>`) :
       `<div class="notice"><strong>Legacy guided stage:</strong> ${flowStage()}. ${esc(flowMeta.name)} <span class="small">(${esc(flowMeta.type)})</span><br><button class="btn secondary" style="margin-top:10px" ${tribalRound||transition?"disabled":""} onclick="openGameFlow()">Open Legacy Game Flow</button></div>` }
       <div class="actions">
         ${state.current
@@ -1190,13 +1192,13 @@ function savePlayerEdits(id){
   saveState(); render();
 }
 function removeUnplayedPlayer(id){
-  if(modernFlow() && state.game.players.length<=16) return alert("The guided show run requires at least 16 players. Start a new manual game for a smaller group.");
+  if(modernFlow() && state.game.players.length<=14) return alert("The guided show run requires at least 14 players. Start a new manual game for a smaller group.");
   const p=player(id);
   if(!p || p.status!=="ACTIVE") return;
   if(playerHasCompletedCouncilHistory(id)) return alert("This player has completed Tribal Council history and cannot be removed. Use a normal or manual elimination instead.");
   if(!confirm(`Remove ${p.name} from the game entirely? This is intended only for roster corrections.`)) return;
   state.game.players=state.game.players.filter(x=>x.id!==id);
-  if(modernFlow()){state.game.startingPlayerCount=state.game.players.length;modernFlow().draft={};}
+  if(modernFlow()){state.game.startingPlayerCount=state.game.players.length;modernFlow().scheduleVersion=54;modernFlow().draft={};}
   saveState(); render();
 }
 function addManagedPlayer(){
@@ -1211,14 +1213,14 @@ function addManagedPlayer(){
     tribeId=document.getElementById("newPlayerTribe")?.value||g.tribes[0]?.id||null;
   }
   g.players.push({id:uid("p"),name,tribeId,status:"ACTIVE",elimOrder:null});
-  if(modernFlow()){g.startingPlayerCount=g.players.length;modernFlow().draft={};}
+  if(modernFlow()){g.startingPlayerCount=g.players.length;modernFlow().scheduleVersion=54;modernFlow().draft={};}
   saveState(); render();
 }
 
 
 function openGameFlow(){
   if(modernFlow())return openModernFlow();
-  if(currentPartyPlan()) return alert("Use the Tribal Council controls for the current 16–23 player show run.");
+  if(currentPartyPlan()) return alert("Use the Tribal Council controls for the current 14–23 player show run.");
   if(state.game.tribalRound || tribeTransitionStatus()) return alert("Finish the tribal round or tribe transition first.");
   if(state.current){
     return alert("Finish or return from the current Tribal Council before changing the game-flow stage.");
@@ -1789,7 +1791,7 @@ function resetGame(){
 if("serviceWorker" in navigator){
   window.addEventListener("load",()=>navigator.serviceWorker.register("./service-worker.js").catch(()=>{}));
 }
-// Guided show run for the approved 16–23-player, three-tribe party.
+// Guided show run for the approved 14–23-player, three-tribe party.
 const MODERN_GAMES = [
  {name:"Battlefront",seconds:180,type:"Advantage only",rules:"Each tribe privately allocates 30 chips across seven equal territories in three minutes. Write and lock all allocations, then place chips under the cups one tribe at a time without revealing others. Unique highest allocation wins a territory; tied highest is neutral. The most territories wins the Memory Advantage. No elimination."},
  {name:"Tribal Recall",seconds:10,type:"Tribal immunity",rules:"Three different face-down Ace–9 layouts. One active player per tribe at a time; reveal in ascending order until a mistake or completion. Reset all cards after a mistake. Inactive teammates cannot watch. When everyone finishes their attempt, allow ten seconds of verbal debrief, then rotate. Rank by completion."},
@@ -1810,23 +1812,31 @@ const LEGACY_MODERN_COUNCILS = {
  16:[0,0,0,1,1,1,1,1],17:[0,0,1,1,1,1,1,1],18:[0,1,1,1,1,1,1,1],19:[0,1,1,2,1,1,1,1],
  20:[0,1,1,2,2,1,1,1],21:[0,1,2,2,2,1,1,1],22:[0,2,2,2,2,1,1,1],23:[0,2,2,2,2,2,1,1]
 };
-const MODERN_COUNCILS = {...LEGACY_MODERN_COUNCILS,16:[0,1,0,1,1,0,1,1],17:[0,1,0,1,1,1,1,1]};
-function councilSchedule(g=state.game){return (g.modernFlow?.scheduleVersion===53?MODERN_COUNCILS:LEGACY_MODERN_COUNCILS)[currentPartyPlan(g)?.start];}
-const ADVANTAGES={0:{field:"advantageTribeId",name:"Memory Advantage"},1:{field:"recallWinnerId",name:"15-second Tower head start"},2:{field:"towerWinnerId",name:"Private Hidden Match clue"},5:{field:"mindWinnerId",name:"10-second Eagle Eye head start"}};
+const MODERN_COUNCILS = {...LEGACY_MODERN_COUNCILS,16:[0,1,0,1,1,0,1,1],17:[0,1,0,1,1,1,1,1],
+ 14:[0,1,0,1,null,null,0,1],15:[0,1,0,1,null,null,1,1]};
+function councilSchedule(g=state.game){return (g?.modernFlow?.scheduleVersion>=53?MODERN_COUNCILS:LEGACY_MODERN_COUNCILS)[currentPartyPlan(g)?.start];}
+function omittedModernStage(stage){return stage<8&&councilSchedule()?.[stage]===null;}
+function modernChallengeStages(){return Array.from({length:12},(_,i)=>i).filter(i=>!omittedModernStage(i));}
+const ADVANTAGES={0:{field:"advantageTribeId",name:"Memory Advantage"},1:{field:"recallWinnerId",name:"15-second Tower head start"},2:{field:"towerWinnerId",name:"Private Hidden Match clue"},5:{field:"mindWinnerId",name:"10-second Eagle Eye head start"},6:{field:"eagleWinnerId",name:"Last shot in both Tribal Shuffle rounds"}};
 function isAdvantageStage(stage=modernFlow()?.stage){return !!ADVANTAGES[stage]&&councilSchedule()?.[stage]===0;}
 
 const THINK_CATEGORIES=["European countries","Household appliances","Months of the year","Car brands","Canadian provinces and territories"];
 function modernFlow(){return state.game?.modernFlow||null;}
-function createModernFlow(){return {schema:5,scheduleVersion:53,stage:0,records:[],draft:{},pending:null,advantageTribeId:null,pingWinnerId:null};}
+function createModernFlow(){return {schema:5,scheduleVersion:54,stage:0,records:[],draft:{},pending:null,advantageTribeId:null,pingWinnerId:null};}
 function canEnableModern(g=state.game){return !!currentPartyPlan(g)&&!g.modernFlow&&g.phase==="PREMERGE"&&!g.councils.length&&!g.tribalRound&&!state.current&&g.players.every(p=>p.status==="ACTIVE");}
 function enableModernFlow(){if(!canEnableModern())return;state.game.modernFlow=createModernFlow();state.screen="flow";saveState();render();}
 function modernGame(){return MODERN_GAMES[modernFlow()?.stage??0];}
-function modernRules(){return eagleHeadStart()?modernGame().rules.replace("90 seconds;","100 seconds for the head-start tribe, 90 seconds for the other tribe;"):modernGame().rules;}
+function modernRules(){
+ const rules=modernGame().rules;
+ if(eagleHeadStart())return rules.replace("90 seconds;","100 seconds for the head-start tribe, 90 seconds for the other tribe;");
+ if(modernFlow()?.stage===7&&shuffleAdvantageId())return rules.replace("reverse starting tribe","the Eagle Eye winner shoots second (and therefore last) in both rounds");
+ return rules;
+}
 function modernActive(){return state.game.players.filter(p=>p.status==="ACTIVE");}
 function modernCouncilCount(){return councilSchedule()?.[modernFlow()?.stage]??0;}
 function modernExpectedCount(stage=modernFlow().stage){
  const initial=currentPartyPlan().start;
- if(stage<=8)return initial-councilSchedule().slice(0,stage).reduce((a,b)=>a+b,0);
+ if(stage<=8)return initial-councilSchedule().slice(0,stage).reduce((a,b)=>a+(b??0),0);
  return [null,null,null,null,null,null,null,12,11,10,5,4,3][stage];
 }
 function modernDraft(){const f=modernFlow();return (f.draft||={});}
@@ -1841,7 +1851,7 @@ function modernCommitRecord(extra){
  }
  f.records.push({stage:f.stage,name:modernGame().name,at:Date.now(),membership,winningTribeIds,...extra});
 }
-function modernAdvance(){const f=modernFlow();f.stage++;f.draft={};f.pending=null;state.current=null;state.screen="flow";saveState();render();}
+function modernAdvance(){const f=modernFlow();do{f.stage++;}while(omittedModernStage(f.stage));f.draft={};f.pending=null;state.current=null;state.screen="flow";saveState();render();}
 function canSkipAdvantage(){
  const f=modernFlow();return !!f&&isAdvantageStage()&&modernGuard()&&(f.stage!==0||f.lobbyShown);
 }
@@ -1854,7 +1864,7 @@ function skipAdvantageChallenge(){
 }
 function modernGuard(){
  const f=modernFlow(),g=state.game;
- if(!f||state.current||f.pending||tribeTransitionStatus())return false;
+ if(!f||state.current||f.pending||f.draft?.eagleReview||omittedModernStage(f.stage)||tribeTransitionStatus())return false;
  if(activePlayers().length!==(f.stage===9?10-(f.draft?.pairs||[]).filter(p=>p.loserId&&player(p.loserId)?.status==="ELIMINATED").length:modernExpectedCount()))return false;
  if(f.stage<=7 && g.phase!=="PREMERGE")return false;
  if(f.stage>=8 && f.stage<=11 && g.phase!=="MERGED")return false;
@@ -1864,13 +1874,15 @@ function modernGuard(){
  return true;
 }
 function renderModernFlow(){
- const f=modernFlow(),g=state.game,stage=f.stage,game=modernGame();
+ const f=modernFlow(),g=state.game,stage=f.stage,game=modernGame(),challengeStages=modernChallengeStages();
  if(g.winnerId){state.screen="history";saveState();return render();}
  if(state.current){state.screen="dashboard";saveState();return render();}
  const transition=tribeTransitionStatus();
  let body="";
  if(stage===0&&!f.lobbyShown&&!f.pending&&!transition&&!f.records.length){
    body=renderTribeLobby();
+ }else if(eagleAdvantageReview()){
+   body=`<div class="card"><div class="kicker">Advantage result</div><h2>Eagle Eye</h2><div class="notice"><strong>${esc(tribe(f.eagleWinnerId).name)} wins!</strong> They shoot last in both rounds of Tribal Shuffle. No elimination.</div>${scoreBoard(f.draft.locked.rows)}${renderEagleRevealControls()}<button class="btn primary large" onclick="finishEagleAdvantage()">Continue to Tribal Shuffle</button><button class="btn ghost" onclick="correctEagleAdvantage()">Correct Result</button></div>`;
  }else if(f.pending){
    const p=f.pending, next=p.tribeIds[p.completed.length];
    body=`<div class="card"><h2>Tribal Council</h2><p>${esc(game.name)} results are locked. ${p.completed.length} of ${p.tribeIds.length} councils complete.</p>
@@ -1884,12 +1896,13 @@ function renderModernFlow(){
    body=`<div class="card"><div class="notice warning"><strong>Host check required.</strong> The show run expects ${modernExpectedCount()} players and the scheduled tribe configuration at this stage; ${activePlayers().length} players are currently active. No result will be recorded until the roster and stage agree.</div><p>Return to the main screen, restore a backup if necessary, or use the host roster tools before any results are locked.</p></div>`;
  }else{
    body=`<div class="card"><div class="kicker">${esc(isAdvantageStage(stage)?"Advantage only":game.type)}</div><h2>${esc(game.name)}</h2><p>${esc(modernRules())}</p>${stage===1&&f.advantageTribeId?`<div class="notice"><strong>Memory Advantage:</strong> Privately show ${esc(tribe(f.advantageTribeId)?.name||"the winning tribe")} the Ace and 2 positions, then turn both cards face down before the start.</div>`:""}${stage<8?`<div class="notice"><strong>${modernCouncilCount()===0?"No elimination — advantage challenge":modernCouncilCount()+" losing tribe"+(modernCouncilCount()===1?"":"s")+" attend separate Tribal Councils"}</strong>${modernCouncilCount()===0?" — "+esc(advantageName(stage))+" for the winner.":"; one player eliminated per council."}</div>`:""}</div>`;
-   if(stage===0&&f.scheduleVersion!==53&&currentPartyPlan().start<=17)body+=`<div class="notice warning">This saved game uses the previous challenge schedule. Start a fresh game to use the revised v5.3 schedule.</div>`;
+   if(stage===0&&!(f.scheduleVersion>=53)&&currentPartyPlan().start<=17)body+=`<div class="notice warning">This saved game uses the previous challenge schedule. Start a fresh game to use the revised v5.3 schedule.</div>`;
    if([0,1,2,4,6,10].includes(stage)||(stage===3&&modernDraft().manualHidden))body+=renderModernTimer(game);
    if(stage===0&&!modernDraft().locked)body+=`<details class="card"><summary>Prepare Eagle Eye answer key in advance</summary>${renderEagleKeySetup(true)}</details>`;
    if(stage===1)body+=renderRecallSetup();
    if(stage===2&&f.recallWinnerId)body+=`<div class="notice"><strong>Head start:</strong> ${esc(tribe(f.recallWinnerId).name)} begins 15 seconds earlier. Start the 5:15 timer; all other tribes join at 5:00.</div>`;
    if(stage===6&&f.mindWinnerId)body+=`<div class="notice"><strong>Head start:</strong> ${esc(tribe(f.mindWinnerId).name)} starts first when the 1:40 timer begins. The other tribe starts when the timer reaches 1:30. Both stop at zero (unless they finish early).</div>`;
+   if(stage===7&&shuffleAdvantageId())body+=`<div class="notice"><strong>Last-shot advantage:</strong> ${esc(tribe(shuffleAdvantageId()).name)} shoots second in both rounds, taking the final shot each time.</div>`;
    if(stage<=7)body+=renderModernScores();
    else if(stage===8)body+=renderMinority();
    else if(stage===9)body+=renderClockDuels();
@@ -1898,7 +1911,7 @@ function renderModernFlow(){
    else body+=renderModernJury();
    if(canSkipAdvantage())body+=`<div class="card"><button class="btn ghost" onclick="skipAdvantageChallenge()">Skip Advantage Challenge</button><p class="small">Optional host action. No advantage awarded and no player eliminated.</p></div>`;
  }
- app.innerHTML=header(g.name)+topbar("Guided Show Run")+`<div class="card"><div class="statgrid"><div class="stat"><span class="small">${stage===12?"Final event":"Challenge"}</span><strong>${stage===12?"Jury":(stage+1)+" / 12"}</strong></div><div class="stat"><span class="small">Players remaining</span><strong>${activePlayers().length}</strong></div><div class="stat"><span class="small">Stage</span><strong>${esc(stage===0&&!f.lobbyShown&&!f.records.length?"Meet the Tribes":game.name)}</strong></div></div><div class="show-progress"><div style="width:${Math.min(100,stage/12*100)}%"></div></div></div>`+body+
+ app.innerHTML=header(g.name)+topbar("Guided Show Run")+`<div class="card"><div class="statgrid"><div class="stat"><span class="small">${stage===12?"Final event":"Challenge"}</span><strong>${stage===12?"Jury":(challengeStages.indexOf(stage)+1)+" / "+challengeStages.length}</strong></div><div class="stat"><span class="small">Players remaining</span><strong>${activePlayers().length}</strong></div><div class="stat"><span class="small">Stage</span><strong>${esc(stage===0&&!f.lobbyShown&&!f.records.length?"Meet the Tribes":game.name)}</strong></div></div><div class="show-progress"><div style="width:${stage===12?100:Math.min(100,challengeStages.indexOf(stage)/challengeStages.length*100)}%"></div></div></div>`+body+
  `<div class="actions"><button class="btn ghost" onclick="requestMainScreen()">Return to Main Screen</button><button class="btn ghost" onclick="showHistory()">Game History</button></div><footer>Guided Party Flow • Build ${BUILD_VERSION}</footer>`;
  updateModernTimerDisplay();
 }
@@ -1910,7 +1923,7 @@ function modernScoreConfig(){
  if(stage===3)return {rows:g.tribes,cols:["Matched-card points"],max:[16],min:[0],integer:true,higher:true,totalCap:16};
  if(stage===4)return {rows:g.tribes,cols:THINK_CATEGORIES,max:[5,5,5,5,5],min:[0,0,0,0,0],integer:true,higher:true};
  if(stage===5)return {rows:g.tribes,cols:["Rounds won"],max:[3],min:[0],integer:true,higher:true,selectWinner:adv};
- if(stage===6)return {rows:g.tribes,cols:["Correct differences","Incorrect marks"],max:[10,10000],min:[0,0],integer:true,higher:true,eagle:true};
+ if(stage===6)return {rows:g.tribes,cols:["Correct differences","Incorrect marks"],max:[10,10000],min:[0,0],integer:true,higher:true,eagle:true,selectWinner:adv};
  if(stage===7)return {rows:g.tribes,cols:["Round 1","Round 2"],max:[30,30],min:[0,0],integer:true,higher:true};
  throw new Error("Invalid score stage");
 }
@@ -1928,7 +1941,7 @@ function renderModernScores(){
  if(stage===4&&!d.manualThink)return renderThinkGame();
  if(stage===5&&!d.manualMind)return renderMindGame();
  if(stage===7&&!d.manualShuffle)return renderShuffleGame();
- return (stage===3?renderHiddenMatchKey():"")+`<div class="card"><h3>Record challenge results</h3>${stage===0?`<button class="btn ghost" onclick="switchBattlefrontMode(false)">Enter Full Territory Allocations Instead</button>`:""}${stage===4?"<p class='small'>Enter each tribe’s score after manually cancelling duplicate answers. Reset the 45-second timer for each new category.</p>":stage===3?"<p class='small'>Use the physical board; enter the final point total for each tribe.</p>":stage===7?"<p class='small'>Use equal shot counts in each round; reverse which tribe shoots first.</p>":""}
+ return (stage===3?renderHiddenMatchKey():"")+`<div class="card"><h3>Record challenge results</h3>${stage===0?`<button class="btn ghost" onclick="switchBattlefrontMode(false)">Enter Full Territory Allocations Instead</button>`:""}${stage===4?"<p class='small'>Enter each tribe’s score after manually cancelling duplicate answers. Reset the 45-second timer for each new category.</p>":stage===3?"<p class='small'>Use the physical board; enter the final point total for each tribe.</p>":stage===7?"<p class='small'>Use six shots per tribe each round. Follow the starting order shown above; normally reverse which tribe shoots first, unless the Eagle Eye last-shot advantage was earned.</p>":""}
  ${conf.cols.map((col,i)=>`<div class="setup-tribe"><h3>${esc(col)}</h3>${stage===4?renderThinkKey(i):""}<div class="score-grid">${conf.rows.map(r=>`<label class="score-field">${esc(r.name)}<input type="number" inputmode="${conf.integer?"numeric":"decimal"}" min="${conf.min[i]}" max="${conf.max[i]}" step="${conf.integer?1:"any"}" value="${esc(data[r.id]?.[i]??"")}" oninput="setModernScore('${r.id}',${i},this.value)" aria-label="${esc(r.name+" "+col)}"></label>`).join("")}</div></div>`).join("")}
  ${stage===6?renderEagleTimes():""}<button class="btn primary large" onclick="lockModernScores()">Calculate Results</button></div>`;
 }
@@ -1982,19 +1995,21 @@ function renderModernRanking(r,choice){
  const group=r.selectWinner?"winner":"losing tribe"+((r.fixed.length+r.slots)>1?"s":"");
  const territories=modernFlow().stage===0&&!modernDraft().battlefrontManual&&r.rows.every(x=>x.values.length===7)?Array.from({length:7},(_,i)=>{const max=Math.max(...r.rows.map(x=>x.values[i])),top=r.rows.filter(x=>x.values[i]===max);return "Territory "+(i+1)+": "+(top.length===1?top[0].name:"Unclaimed");}):[];
  return `<div class="card"><h3>Calculated standings</h3>${territories.length?`<div class="small">${territories.map(esc).join(" • ")}</div>`:""}${[...r.rows].sort((a,b)=>modernFlow().stage===1?a.total-b.total:b.total-a.total).map(x=>`<div class="player"><span>${esc(x.name)}</span><strong>${x.total}</strong></div>`).join("")}
- ${r.tied.length?`<div class="notice warning"><strong>Relevant tie:</strong> ${modernFlow().stage===6?"Use the observed finish order; if neither tribe submitted early, draw cards. Select the losing tribe.":"Resolve the tied position in person (highest card wins immunity; lowest attends council, Ace high; redraw equal ranks)."} Then select exactly ${r.slots} of the tied contestant${r.tied.length===1?"":"s"} as the ${group}. Ties that do not affect immunity or elimination need not be broken.</div><div class="vote-grid">${r.tied.map(id=>`<button class="vote-btn ${choice.includes(id)?"selected":""}" onclick="toggleModernTie('${id}')">${esc(r.rows.find(x=>x.id===id).name)}</button>`).join("")}</div>`:""}
+ ${r.tied.length?`<div class="notice warning"><strong>Relevant tie:</strong> ${modernFlow().stage===6?"Use the observed finish order; if neither tribe submitted early, draw cards.":"Resolve the tied position in person (highest card wins immunity; lowest attends council, Ace high; redraw equal ranks)."} Then select exactly ${r.slots} of the tied contestant${r.tied.length===1?"":"s"} as the ${group}. Ties that do not affect immunity or elimination need not be broken.</div><div class="vote-grid">${r.tied.map(id=>`<button class="vote-btn ${choice.includes(id)?"selected":""}" onclick="toggleModernTie('${id}')">${esc(r.rows.find(x=>x.id===id).name)}</button>`).join("")}</div>`:""}
  <div class="notice"><strong>Result:</strong> ${humanList([...r.fixed,...choice].map(id=>esc(r.rows.find(x=>x.id===id)?.name||"?")))||"Awaiting tiebreak"}</div>
  <div class="actions"><button class="btn ghost" onclick="editModernScores()">Edit Results</button><button class="btn primary" ${choice.length!==r.slots?"disabled":""} onclick="commitModernRanking()">Confirm Result</button></div></div>`;
 }
-function toggleModernTie(id){const d=modernDraft(),r=d.locked;if(!r||!r.tied.includes(id))return;const c=d.tiedChoice||=[];if(c.includes(id))d.tiedChoice=c.filter(x=>x!==id);else if(c.length<r.slots)c.push(id);saveState();render();}
-function editModernScores(){const d=modernDraft();delete d.locked;delete d.tiedChoice;saveState();render();}
+function toggleModernTie(id){const d=modernDraft(),r=d.locked;if(d.eagleReview||!r||!r.tied.includes(id))return;const c=d.tiedChoice||=[];if(c.includes(id))d.tiedChoice=c.filter(x=>x!==id);else if(c.length<r.slots)c.push(id);saveState();render();}
+function editModernScores(){const d=modernDraft();if(d.eagleReview)return;delete d.locked;delete d.tiedChoice;saveState();render();}
 function commitModernRanking(){
  if(!modernGuard())return;const f=modernFlow(),d=modernDraft(),r=d.locked;if(!r)return;
  const choice=d.tiedChoice||[];if(choice.length!==r.slots||new Set(choice).size!==choice.length||choice.some(x=>!r.tied.includes(x)))return;
  const ids=[...r.fixed,...choice];
  if(isAdvantageStage(f.stage)){
   if(ids.length!==1||!r.selectWinner||!state.game.tribes.some(t=>t.id===ids[0]))return alert("Invalid advantage winner.");
-  f[ADVANTAGES[f.stage].field]=ids[0];modernCommitRecord({scores:r.rows,winnerId:ids[0],advantage:advantageName(f.stage),allocations:f.stage===0?d.battlefrontAllocations:undefined,battlefrontRounds:d.battlefrontRounds,mindHistory:f.stage===5?d.mind?.history:undefined,tiebreakIds:choice});modernAdvance();return;
+  f[ADVANTAGES[f.stage].field]=ids[0];modernCommitRecord({scores:r.rows,winnerId:ids[0],advantage:advantageName(f.stage),allocations:f.stage===0?d.battlefrontAllocations:undefined,battlefrontRounds:d.battlefrontRounds,mindHistory:f.stage===5?d.mind?.history:undefined,tiebreakIds:choice});
+  if(f.stage===6){d.eagleReview=true;saveState();render();return;}
+  modernAdvance();return;
  }
  if(f.stage<=7){
   if(ids.length!==modernCouncilCount()||ids.some(id=>!tribeActivePlayers(id).length))return alert("The recorded losing tribes are invalid.");
@@ -2112,7 +2127,7 @@ if(typeof setInterval==="function")setInterval(updateModernTimerDisplay,250);
 function oldGuidedGame(){
  const g=state.game,f=g?.modernFlow;
  if(!f||f.schema===5||g.winnerId)return false;
- if(f.stage===0&&!f.records?.length&&!f.pending&&!state.current&&Object.keys(f.draft||{}).every(k=>k==="timer"||k==="scores"&&!Object.keys(f.draft.scores||{}).length)){f.schema=5;f.scheduleVersion=53;f.draft={};saveState();return false;}
+ if(f.stage===0&&!f.records?.length&&!f.pending&&!state.current&&Object.keys(f.draft||{}).every(k=>k==="timer"||k==="scores"&&!Object.keys(f.draft.scores||{}).length)){f.schema=5;f.scheduleVersion=54;f.draft={};saveState();return false;}
  return true;
 }
 function renderOldGuidedGame(){
@@ -2135,6 +2150,7 @@ function renderEagleKeySetup(early=false){
 function renderEagleTimes(){return renderEagleKeySetup();}
 function canLoadEagleKey(){
  const f=modernFlow();if(!f||state.current||f.stage>6)return false;
+ if(eagleAdvantageReview())return !f.draft.eagleReveal;
  if(f.pending)return f.stage===6&&f.pending.completed.length===0&&!f.draft.eagleReveal;
  return !f.draft?.locked;
 }
@@ -2148,8 +2164,23 @@ function loadEagleKey(event){
   try{saveState();}catch{if(old===undefined)delete f.eagleKey;else f.eagleKey=old;if(oldDraft!==undefined)f.draft.eagleKey=oldDraft;return alert("Not enough storage for the image. Use the printed key.");}render();
  };reader.readAsDataURL(file);
 }
+function eagleAdvantageReview(){
+ const f=modernFlow();return !!(f?.stage===6&&isAdvantageStage(6)&&f.draft?.eagleReview&&f.draft.locked&&!state.current&&!f.pending&&f.eagleWinnerId&&f.records?.[f.records.length-1]?.stage===6);
+}
+function finishEagleAdvantage(){
+ if(!eagleAdvantageReview())return;
+ modernAdvance();
+}
+function correctEagleAdvantage(){
+ if(!eagleAdvantageReview())return;
+ if(prompt("Enter host PIN to correct the result:")!==state.game.hostPin)return alert("Incorrect PIN.");
+ if(!confirm("Unlock the Eagle Eye result?"))return;
+ const f=modernFlow(),d=modernDraft();f.records.pop();f.eagleWinnerId=null;
+ delete d.eagleReview;delete d.eagleReveal;delete d.locked;delete d.tiedChoice;
+ saveState();render();
+}
 function eagleRevealReady(){
- const f=modernFlow();return !!(f?.stage===6&&f.pending&&!state.current&&f.pending.completed.length===0&&f.records?.[f.records.length-1]?.stage===6&&f.draft?.locked&&eagleKey());
+ const f=modernFlow();return !!(f?.stage===6&&!state.current&&(eagleAdvantageReview()||f.pending?.completed.length===0)&&f.records?.[f.records.length-1]?.stage===6&&f.draft?.locked&&eagleKey());
 }
 function renderEagleRevealControls(){
  const key=eagleKey();
@@ -2328,9 +2359,17 @@ function mindCardWinner(id){const m=mindState();if(m.phase!=="card"||!m.tieIds.i
 function finishMindGame(){const m=mindState();if(m.phase!=="done"||!m.winner)return;const rows=tribeScoreRows(m.scores);rows.forEach(r=>r.rankValue=r.total+(r.id===m.winner?0.5:0));const advantage=isAdvantageStage(5);lockModernRanking(rows,advantage?1:modernCouncilCount(),advantage,true);}
 
 // Shuffle: every tribe member shoots exactly once before scores are entered.
-function shuffleState(){return modernDraft().shuffle||=( {order:shuffled(state.game.tribes.map(t=>t.id)),round:0,shot:0} );}
+function shuffleAdvantageId(){
+ const id=modernFlow()?.eagleWinnerId;
+ return id&&state.game.tribes.some(t=>t.id===id)?id:null;
+}
+function shuffleState(){
+ const ids=state.game.tribes.map(t=>t.id),winner=shuffleAdvantageId();
+ return modernDraft().shuffle||=( {order:winner?[ids.find(id=>id!==winner),winner]:shuffled(ids),round:0,shot:0} );
+}
+function shuffleCurrent(m){return m.order[(m.shot+(shuffleAdvantageId()?0:m.round))%2];}
 function renderShuffleGame(){
- const d=modernDraft(),m=shuffleState(),p=m.order[(m.round+m.shot)%2];
+ const d=modernDraft(),m=shuffleState(),p=shuffleCurrent(m);
  const totals=state.game.tribes.map(t=>({id:t.id,name:t.name,total:(scoreDraft()[t.id]||[]).slice(0,m.round).reduce((s,n)=>s+Number(n),0)}));
  if(m.round===2)return `<div class="card"><h3>Two rounds complete</h3>${scoreBoard(totals)}<button class="btn primary large" onclick="lockModernScores()">Calculate Results</button><button class="btn ghost" onclick="setManualChallenge('manualShuffle')">Correct totals</button></div>`;
  return `<div class="card"><h3>Round ${m.round+1} of 2</h3>${scoreBoard(totals)}${m.shot<12?`<div class="notice"><strong>${esc(tribe(p).name)} shoots</strong> · shot ${Math.floor(m.shot/2)+1} of 6 · ${12-m.shot} total shots remaining</div><button class="btn primary large" onclick="shuffleShot()">Shot completed</button><button class="btn ghost" onclick="undoShuffleShot()">Undo last shot counter</button>`:`<p>Enter final resting-position scores, then clear the table.</p><div class="score-grid">${state.game.tribes.map(t=>`<label>${esc(t.name)}<input type="number" min="0" max="30" value="${esc(scoreDraft()[t.id]?.[m.round]??"")}" oninput="setModernScore('${t.id}',${m.round},this.value)"></label>`).join("")}</div><button class="btn primary large" onclick="scoreShuffleRound()">Lock round scores</button>`}<button class="btn ghost" onclick="setManualChallenge('manualShuffle')">Manual scoring fallback</button></div>`;
@@ -2443,6 +2482,9 @@ function publicSnapshot(){
  if(stage===6&&d.eagleReveal&&eagleRevealReady()){
   p.title="Eagle Eye";p.layout="eagle-answer";p.message="The ten differences";p.answerImage=eagleKey();p.roster=[];return p;
  }
+ if(eagleAdvantageReview()){
+  p.title="Eagle Eye";p.hero=team(f.eagleWinnerId)+" wins!";p.message="No elimination — last shot in both Tribal Shuffle rounds";addScores(d.locked.rows);return p;
+ }
  if(f.pending){p.title="Tribal Council";p.message="Next: "+(f.pending.tribeIds[f.pending.completed.length]==="MERGED"?g.mergedTribeName:team(f.pending.tribeIds[f.pending.completed.length]));p.detail=f.pending.immuneId?[name(f.pending.immuneId)+" has immunity"]:[];if(d.locked)addScores(d.locked.rows);return p;}
  if(tribeTransitionStatus()){p.message=tribeTransitionStatus()==="merge"?"Time to merge!":"Tribes will be reassigned";return p;}
  if(stage===0&&!f.lobbyShown&&!f.records.length){p.title="Meet the Tribes";p.layout="lobby";p.message="Your starting tribes";return p;}
@@ -2457,7 +2499,7 @@ function publicSnapshot(){
 
  else if(stage===4){const i=d.thinkRound||0;p.hero=THINK_CATEGORIES[i]||"Five rounds complete";if(i<5)p.detail=[THINK_KEYS[i].authority];addScores(g.tribes.map(t=>({id:t.id,name:t.name,total:(d.scores?.[t.id]||[]).slice(0,i).reduce((a,b)=>a+Number(b),0)})));}
  else if(stage===5&&d.mind){const m=d.mind;addScores(tribeScoreRows(m.scores));p.message=(m.tie?"Sudden death":"Round "+Math.min(3,m.round||1));if(m.phase==="playing"){p.hero=team(mindCurrent(m));p.detail=[...p.detail,...(m.attempt===0?m.words:[])];p.timer=timer(m.deadline,0);}}
- else if(stage===7&&d.shuffle){const m=d.shuffle;p.message="Round "+Math.min(m.round+1,2)+" of 2";if(m.round<2&&m.shot<12)p.hero=team(m.order[(m.round+m.shot)%2])+" shoots";p.detail=[m.round===2?"Rounds completed":12-m.shot+" shots remaining"];addScores(g.tribes.map(t=>({name:t.name,total:(d.scores?.[t.id]||[]).slice(0,m.round).reduce((a,b)=>a+Number(b),0)})));}
+ else if(stage===7&&d.shuffle){const m=d.shuffle;p.message="Round "+Math.min(m.round+1,2)+" of 2";if(m.round<2&&m.shot<12)p.hero=team(shuffleCurrent(m))+" shoots";p.detail=[m.round===2?"Rounds completed":12-m.shot+" shots remaining"];if(shuffleAdvantageId())p.detail.push(team(shuffleAdvantageId())+" has the last shot in both rounds");addScores(g.tribes.map(t=>({name:t.name,total:(d.scores?.[t.id]||[]).slice(0,m.round).reduce((a,b)=>a+Number(b),0)})));}
  else if(stage===8&&d.minorityControl){const m=d.minorityControl,ps=modernActive(),choices=d.minority?.[m.round]||{};p.message="Round "+(m.round+1)+" of 5";addScores(minorityTotals());if(m.phase==="picking"||m.phase==="locked"){p.hero=minorityProgress(choices,ps.map(x=>x.id))+" submitted";}else if(m.phase==="revealed"){const r=scoreMinority(choices,ps.map(x=>x.id));p.tiles=["A","B","C"].map(c=>({label:c,text:String(r.counts[c])+" players",lines:ps.filter(x=>choices[x.id]===c).map(x=>x.name+(r.winning===c?" +1":""))}));p.hero=r.winning?"Group "+r.winning+" scores":"No points — tie";if(m.deadline)p.timer=timer(m.deadline,0);}}
  else if(stage===9){p.message=d.pairs?"Matchups — winner advances, loser is eliminated.":"Choose a partner before the first matchup.";if(d.pairs)p.tiles=d.pairs.map((x,i)=>({label:"Pair "+(i+1),text:x.ids.map(name).join(" vs. "),lines:x.loserId&&player(x.loserId)?.status==="ELIMINATED"?[name(x.winnerId)+" advances",name(x.loserId)+" eliminated"]:[]}));}
  else if(stage===10&&d.pingOut){p.hero=modernActive().filter(x=>!d.pingOut.includes(x.id)).length+" still balancing";p.detail=modernActive().filter(x=>!d.pingOut.includes(x.id)).map(x=>x.name);}
@@ -2478,7 +2520,7 @@ function queuePublicUpdate(){
 if(typeof setInterval==="function")setInterval(queuePublicUpdate,3000);
 // v5.1 host-controlled lobby and round helpers.
 function renderTribeLobby(){
- return `<div class="card"><div class="kicker">Opening reveal</div><h2>Meet the Tribes</h2><div class="statgrid">${state.game.tribes.map((t,i)=>`<div class="stat tribe-stat" style="--tribe:${["#70aee9","#f0a05c","#7bcaa0"][i%3]}"><h3>${esc(t.name)} · ${tribeActivePlayers(t.id).length}</h3>${tribeActivePlayers(t.id).map(p=>`<div>${esc(p.name)}</div>`).join("")}</div>`).join("")}</div><p>Leave the membership screen on the TV while everyone finds their tribe.</p>${renderEagleKeySetup(true)}<button class="btn primary large" onclick="startBattlefrontFromLobby()">Continue to Battlefront</button></div>`;
+ return `<div class="card"><div class="kicker">Opening reveal</div><h2>Meet the Tribes</h2><div class="statgrid">${state.game.tribes.map((t,i)=>`<div class="stat tribe-stat" style="--tribe:${["#70aee9","#f0a05c","#7bcaa0"][i%3]}"><h3>${esc(t.name)} · ${tribeActivePlayers(t.id).length}</h3>${tribeActivePlayers(t.id).map(p=>`<div>${esc(p.name)}</div>`).join("")}</div>`).join("")}</div><p>Leave the membership screen on the TV while everyone finds their tribe.</p>${currentPartyPlan().start<=15?`<div class="notice"><strong>Short show run:</strong> Think Different and Mind Meld are omitted for this attendance. ${isAdvantageStage(6)?"Eagle Eye is an advantage challenge.":"Eagle Eye is an elimination challenge."}</div>`:""}${renderEagleKeySetup(true)}<button class="btn primary large" onclick="startBattlefrontFromLobby()">Continue to Battlefront</button></div>`;
 }
 function startBattlefrontFromLobby(){const f=modernFlow();if(!f||f.stage!==0||f.records.length)return;f.lobbyShown=true;saveState();render();}
 function minorityProgress(choices,ids){return ids.filter(id=>["A","B","C"].includes(choices[id])).length+" / "+ids.filter(id=>choices[id]!=="SKIP").length;}
