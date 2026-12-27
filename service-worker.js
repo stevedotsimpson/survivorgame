@@ -1,5 +1,5 @@
 
-const CACHE = "tribal-vote-v5.0";
+const CACHE = "tribal-vote-v5.2";
 const ASSETS = [
   "./",
   "./index.html",
@@ -23,7 +23,7 @@ self.addEventListener("activate", event => {
   self.clients.claim();
 });
 self.addEventListener("fetch", event => {
-  if(event.request.method!=="GET" || new URL(event.request.url).pathname.endsWith("/api/public"))return;
+  if(event.request.method!=="GET" || /\/api\//.test(new URL(event.request.url).pathname))return;
   event.respondWith(
     caches.match(event.request).then(cached => cached || fetch(event.request).then(response => {
       const copy = response.clone();
